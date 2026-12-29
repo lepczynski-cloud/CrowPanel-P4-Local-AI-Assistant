@@ -1,0 +1,16 @@
+/build*/
+/sdkconfig
+/sdkconfig.old
+/managed_components/
+/.idf/
+/.venv/
+/web/firmware/
+__pycache__/
+*.pyc
+.env
+*.pem
+*.key
+/backend/companion/config/dashboard.json
+/backend/companion/config/*.tmp
+.metrics-venv/
+*.secret

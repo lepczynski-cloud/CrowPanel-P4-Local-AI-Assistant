@@ -1,0 +1,39 @@
+#include "commands.h"
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <ctype.h>
+#include <limits.h>
+// Explicit intent matching, based on the camera project's local command handling.
+// Never execute arbitrary LLM output; only allow bounded device operations.
+void normalize(const char *in,char*out,size_t cap){size_t n=0;if(!cap)return;bool space=true;const char*pl[]={"\xc4\x85","\xc4\x87","\xc4\x99","\xc5\x82","\xc5\x84","\xc3\xb3","\xc5\x9b","\xc5\xba","\xc5\xbc","\xc4\x84","\xc4\x86","\xc4\x98","\xc5\x81","\xc5\x83","\xc3\x93","\xc5\x9a","\xc5\xb9","\xc5\xbb"};const char*ascii="acelnoszzacelnoszz";for(;*in&&n+1<cap;in++){unsigned char c=*in;bool mapped=false;for(int i=0;i<18;i++)if(!strncmp(in,pl[i],2)){out[n++]=ascii[i];in++;space=false;mapped=true;break;}if(mapped)continue;if(c<128&&isalnum(c)){out[n++]=(char)tolower(c);space=false;}else if(!space){out[n++]=' ';space=true;}}if(n&&out[n-1]==' ')n--;out[n]=0;}
+static bool prefix(const char*s,const char*p){size_t n=strlen(p);return !strncmp(s,p,n)&&(s[n]==0||s[n]==' ');}
+static bool any(const char*s,const char*const*p,unsigned n){for(unsigned i=0;i<n;i++)if(!strcmp(s,p[i]))return true;return false;}
+#define IS(...) any(s,(const char*const[]){__VA_ARGS__},sizeof((const char*const[]){__VA_ARGS__})/sizeof(char*))
+static bool word(const char*s,const char*p){for(;*s;){if(prefix(s,p))return true;const char*t=strchr(s,' ');if(!t)break;s=t+1;}return false;}
+// Wake phrase must be exact, after punctuation and case normalization; no substring wake.
+bool wake_match(const char *text,const char *phrase){char a[384],b[96];normalize(text,a,sizeof a);normalize(phrase,b,sizeof b);return b[0]&&!strcmp(a,b);}
+static int number(const char*s){for(;*s;s++)if(isdigit((unsigned char)*s)){char*e;long n=strtol(s,&e,10);return n<=INT_MAX?(int)n:-1;}return -1;}
+static bool arg(command_t*c,const char*s,const char*p,command_kind_t k){if(!prefix(s,p))return false;s+=strlen(p);while(*s==' ')s++;c->kind=k;snprintf(c->argument,sizeof c->argument,"%s",s);return true;}
+command_t parse_command(const char*text){char s[384];normalize(text,s,sizeof s);command_t c={0};
+ if(IS("yes","tak","confirm","potwierdz")){c.kind=CMD_YES;return c;}if(IS("no","nie","cancel","anuluj")){c.kind=CMD_NO;return c;}
+ if(IS("mute","mute sound","wycisz","wycisz dzwiek")){c.kind=CMD_MUTE;return c;}
+ if(IS("enable wake word","turn on wake word","wlacz wybudzanie")){c.kind=CMD_WAKE_ON;return c;}if(IS("disable wake word","turn off wake word","wylacz wybudzanie")){c.kind=CMD_WAKE_OFF;return c;}
+ if(prefix(s,"set")||prefix(s,"ustaw")||prefix(s,"change")||prefix(s,"zmien")){int n=number(s);if(n>=0&&n<=100){if(word(s,"volume")||word(s,"glosnosc")){c.kind=CMD_VOLUME;c.value=n;return c;}if(word(s,"brightness")||word(s,"jasnosc")){c.kind=CMD_BRIGHTNESS;c.value=n<10?10:n;return c;}}}
+ if(IS("volume up","increase volume","glosniej")){c.kind=CMD_VOLUME;c.value=101;return c;}if(IS("volume down","decrease volume","ciszej")){c.kind=CMD_VOLUME;c.value=-1;return c;}
+ if(IS("brightness up","increase brightness","jasniej")){c.kind=CMD_BRIGHTNESS;c.value=101;return c;}if(IS("brightness down","decrease brightness","ciemniej")){c.kind=CMD_BRIGHTNESS;c.value=-1;return c;}
+ if(IS("what time is it","show time","show the time","time","ktora godzina","pokaz godzine","jaka jest godzina","show clock")){c.kind=CMD_CLOCK;return c;}
+ if(IS("show weather","weather","what is the weather","what is the temperature","what is the temperature outside","show temperature","show greenhouse temperature","what is the greenhouse temperature","jaka jest pogoda","pokaz pogode","jaka jest temperatura","temperatura w szklarni","pokaz temperature")){c.kind=CMD_WEATHER;return c;}
+ if(IS("show dashboard","show server dashboard","server status","pokaz dashboard","pokaz serwer","pokaz stan serwera")){c.kind=CMD_DASHBOARD;return c;}
+ if(IS("what do you see","look at this","analyze the image","what is this object","co widzisz","co to za przedmiot","spojrz na to")){c.kind=CMD_VISION;return c;}
+ if(arg(&c,s,"show picture",CMD_PICTURE)||arg(&c,s,"show photo",CMD_PICTURE)||arg(&c,s,"show image",CMD_PICTURE)||arg(&c,s,"pokaz zdjecie",CMD_PICTURE)||arg(&c,s,"pokaz obraz",CMD_PICTURE))return c;
+ if(IS("pause","pause music","stop music","stop playback","zatrzymaj muzyke","pauza")){c.kind=CMD_PAUSE;return c;}
+ if(IS("resume music","resume playback","continue music","wznow muzyke")){c.kind=CMD_RESUME;return c;}
+ if(IS("next song","next track","nastepna piosenka","nastepny utwor")){c.kind=CMD_NEXT;return c;}
+ if(IS("previous song","previous track","poprzedni utwor")){c.kind=CMD_PREVIOUS;return c;}
+ if(IS("play music","play a song","play something","wlacz muzyke","pusc muzyke")){c.kind=CMD_PLAY;return c;}
+ if(arg(&c,s,"play playlist",CMD_PLAYLIST)||arg(&c,s,"wlacz playliste",CMD_PLAYLIST)||arg(&c,s,"play sd",CMD_SD)||arg(&c,s,"play song",CMD_PLAY)||arg(&c,s,"play track",CMD_PLAY)||arg(&c,s,"play",CMD_PLAY)||arg(&c,s,"odtworz",CMD_PLAY)||arg(&c,s,"pusc",CMD_PLAY))return c;
+ if(IS("cancel timer","stop timer","anuluj minutnik")){c.kind=CMD_CANCEL_TIMER;return c;}
+ if(prefix(s,"set timer")||prefix(s,"set a timer")||prefix(s,"ustaw minutnik")){int n=number(s);if(n>0&&n<=86400){if(word(s,"minutes")||word(s,"minute")||word(s,"minut")||word(s,"minuty")||word(s,"minute")){if(n>1440)return c;n*=60;}else if(word(s,"hours")||word(s,"hour")||word(s,"godzin")||word(s,"godziny")){if(n>24)return c;n*=3600;}c.kind=CMD_TIMER;c.value=n;return c;}}
+ return c;
+}

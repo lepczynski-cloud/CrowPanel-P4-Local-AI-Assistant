@@ -1,0 +1,97 @@
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "esp_err.h"
+#include "lvgl.h"
+#define APP_NAME "Hector | Local Desk AI Pro"
+#define ASK_MAX 384
+#define ANSWER_MAX 4096
+#define RATE 16000
+#define RECORD_SECONDS 5
+#define MEDIA_MAX 32
+#define PIC_W 588
+#define PIC_H 294
+#define PIC_BYTES (PIC_W*PIC_H*2)
+
+typedef struct {
+    char ssid[33], password[65], host[16], port[6], token[128];
+    char chat[96], vision[96], stt[96], tts[96], voice[64];
+    bool speak, polish;
+    int volume, brightness;
+    char wake_phrase[48], companion_host[16], companion_token[128];
+    char weather_host[16], weather_token[128], weather_user[33], weather_password[65];
+    char timezone[80];
+    bool wake_enabled;
+} settings_t;
+typedef enum { JOB_CHAT, JOB_VOICE, JOB_VISION, JOB_HEALTH, JOB_CONNECT,
+ JOB_LIBRARY, JOB_SELECT, JOB_PAUSE, JOB_RESUME, JOB_NEXT, JOB_PREVIOUS,
+ JOB_WEATHER, JOB_DASHBOARD, JOB_CLOCK, JOB_YES, JOB_NO, JOB_SD, JOB_CLEAR } job_kind_t;
+typedef struct {job_kind_t kind; char prompt[ASK_MAX]; settings_t cfg;} job_t;
+extern settings_t settings;
+void settings_load(void);
+void settings_get(settings_t *out);
+bool settings_save(const settings_t *cfg);
+bool settings_valid(const settings_t *cfg);
+bool local_ip(const char *s);
+bool wifi_start(const settings_t *cfg);
+bool wifi_ready(void);
+bool submit(job_kind_t kind, const char *prompt);
+void report(const char *state, const char *text, bool busy);
+void state_read(char *state, char *text, bool *busy);
+void wake_suspend(bool suspend);
+bool confirmation_pending(void);
+void ui_init(void);
+esp_err_t board_display_init(void);
+esp_err_t board_audio_init(void);
+void board_brightness(int percent);
+void board_volume(int percent);
+bool board_audio_ready(void);
+uint8_t *board_record(size_t *size);
+uint8_t *board_record_seconds(size_t *size, unsigned seconds, unsigned *peak);
+bool board_play(const uint8_t *wav, size_t size);
+bool board_stream_begin(void);
+bool board_stream_write(const int16_t *mono, size_t frames);
+void board_stream_end(void);
+uint8_t *board_snapshot(size_t *size);
+bool ai_health(const settings_t *s, char *out, size_t cap);
+bool ai_chat(const settings_t *s, const char *question, const uint8_t *jpg, size_t jpg_len, char *out, size_t cap);
+bool ai_transcribe(const settings_t *s, const uint8_t *wav, size_t len, char *out, size_t cap);
+bool ai_transcribe_wake(const settings_t *s, const uint8_t *wav, size_t len, char *out, size_t cap);
+bool ai_speak(const settings_t *s, const char *text);
+void ai_clear_history(void);
+
+typedef enum { VIEW_CHAT, VIEW_CARDS, VIEW_PICTURE, VIEW_CLOCK } view_kind_t;
+typedef struct { char label[48], value[64]; int percent; } card_t;
+typedef struct { unsigned revision; view_kind_t kind; char title[80]; unsigned count; card_t cards[6]; } visual_t;
+void visual_init(void);
+void visual_clear(void);
+void visual_cards(const char *title, const card_t *cards, unsigned count);
+void visual_clock(void);
+void visual_picture(const char *title, const uint8_t *bytes);
+void visual_read(visual_t *out, uint8_t *image, unsigned last_revision);
+void clock_text(char *out, size_t cap);
+void timer_text(char *out, size_t cap);
+bool timer_set(unsigned seconds);
+void timer_cancel(void);
+bool timer_due(void);
+uint8_t *companion_get(const settings_t *s, const char *path, size_t limit, size_t *n);
+bool companion_clock(const settings_t *s);
+bool companion_picture(const settings_t *s, const char *query, char *out, size_t cap);
+bool companion_dashboard(const settings_t *s, char *out, size_t cap);
+bool station_weather(const settings_t *s, char *out, size_t cap);
+void url_encode(const char *src,char *out,size_t cap);
+
+typedef enum { LIB_TRACKS, LIB_PLAYLISTS, LIB_SD } library_kind_t;
+typedef struct { char id[25], title[96], path[256]; } track_t;
+typedef struct { unsigned revision, count, total, offset, position, level; bool active, paused, sd_ready; library_kind_t kind; char title[96], error[120]; char items[MEDIA_MAX][96]; } media_view_t;
+void media_init(void);
+void media_read(media_view_t *out);
+bool media_active(void);
+bool media_pause(void);
+bool media_resume(const settings_t *s);
+bool media_step(const settings_t *s, int direction);
+bool media_load(const settings_t *s, library_kind_t kind, const char *query, unsigned offset);
+bool media_select(const settings_t *s, unsigned index);
+bool media_first(char *out,size_t cap);
+bool media_sd_mount(void);

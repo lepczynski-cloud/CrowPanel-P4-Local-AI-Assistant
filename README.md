@@ -1,0 +1,85 @@
+# Hector | Local Desk AI Pro
+
+A private, voice-first desktop assistant for the **Elecrow CrowPanel Advanced 7-inch ESP32-P4 (1024 x 600), hardware V2.0**. Hector combines LocalAI conversation and on-demand camera vision with local music, weather, pictures, time and a graphical dashboard. It is an independent project by [Wojciech Lepczyński](https://lepczynski.it/).
+
+![Illustrative preview of the Hector interface](web/assets/panel-preview.svg)
+
+**Version 0.2.0 is a development preview.** Source and host-side tests are available; physical P4 hardware, ESP-IDF build and browser flashing still require validation. V1.x boards are not compatible. Check [hardware notes](docs/HARDWARE.md) before flashing.
+
+## What Hector does
+
+- Speak with Hector using the Talk button. Replies use the built-in speakers; the default personality is calm and professional, with occasional dry humor.
+- Optional configurable wake phrase (`Hey Hector`). Disabled by default. When enabled, the device records short chunks, applies an energy gate and sends speech-like chunks to your own LocalAI STT. This is experimental phrase matching, not an always-reliable hardware keyword model. No wake capture during music, TTS, settings or active requests. Tap Talk to pause music and start a conversation.
+- On-demand camera capture and local vision model; voice commands such as “What do you see?” also request a frame.
+- A persistent music dock with elapsed time, play/pause, next/previous, list of songs, M3U/M3U8 playlists, microSD and an amplitude-based decorative visualizer. The right pane expands the library without removing the assistant. Network music is converted to 16 kHz mono PCM; audio quality is intentionally limited in this preview. Playback on the panel does not require the AI model.
+- Weather cards from the author's [ESP32 E-Paper Weather Station](https://github.com/lepczynski-cloud/esp32-e-paper-weather-station), time, timer, pictures and local server dashboard.
+- Voice control of brightness, volume and wake mode. Explicit commands are parsed in firmware; there is no shell access or arbitrary model-driven execution. Music selected by voice needs a Yes/No confirmation. Touch selections play directly.
+- Optional microSD (FAT32, `/music` directory, PCM16 WAV 8-48 kHz mono/stereo). The card is mounted at boot or when selecting microSD after a failed mount. Do not remove while mounted; restart after changing cards. Network playlist support is independent of SD.
+
+## Getting started
+
+1. Check board revision V2.0 and back up the original firmware. Connect the UART0 data USB and provide adequate power. Follow [installation instructions](docs/WEB_INSTALL.md).
+2. Install or reuse your [LocalAI Docker backend](docs/LOCALAI_SETUP.md). Select chat, speech recognition, TTS and vision models. The settings use the same model IDs as the S3 and camera projects, with `alba` as an example voice. For Polish speech choose compatible models and voices.
+3. Open Settings on Hector, enter your Wi-Fi and LocalAI private IPv4 address, port and model IDs. Save & Connect, then check Health. Wake mode is opt-in.
+4. To use network music, pictures, host metrics and a synchronized clock, run the optional [Hector companion](docs/COMPANION.md) on your LAN. Configure the token and IP on the panel. QNAP can be mounted read-only using a dedicated NAS account. This is file-level playback, not a native Qmusic/Music Station login or access to Qmusic private playlists. Export/create M3U playlists in the shared folder.
+5. For weather, enter the station private IPv4 in Settings. The checked station version provides a public read-only `/api/status` endpoint; optional Basic/Bearer fields are provided for a different authenticated deployment. No administrative writes are performed.
+
+## Example commands
+
+| Say | Result |
+|---|---|
+| Hey Hector | When enabled and idle, starts a five-second recording after recognizing the phrase |
+| What do you see? | Capture one image for the vision model |
+| Set volume to 40 percent | Save volume; apply it to the speaker |
+| Set brightness to 65 percent | Save brightness; apply to the backlight |
+| Play music | Ask which title or artist; then confirm a matching result |
+| Play playlist evening | Look for a matching M3U playlist and request confirmation |
+| Play SD jazz | Find a matching WAV on microSD |
+| Yes / No | Confirm or cancel the pending music selection |
+| Resume music / Next song | Resume or move within the current queue |
+| Show weather | Read station temperatures and display cards |
+| Show picture mountains | Find a picture in the configured folder and display it |
+| Show dashboard | Show up to six local server metrics |
+| What time is it? | Display and announce synchronized local time |
+| Set a timer for 5 minutes | Set a local monotonic timer (visual expiry) |
+
+Use the Talk button while music is playing; it pauses first and does not automatically resume. The first matching song/playlist is proposed, not selected invisibly. For an exact selection choose an item in the library. English is the default, with a Polish speech mode and a limited Polish command vocabulary.
+
+## Architecture
+
+```text
+                      Hector (ESP32-P4)
+                touch | mic | speaker | camera
+                   /          |           \
+   LocalAI (Docker)       companion       weather station
+   STT, LLM, TTS, vision  TCP 8090        HTTP /api/status
+                         music, pictures, time, dashboard
+                            |       |
+                         NAS share  local folders
+                microSD WAV works without LocalAI or Wi-Fi
+```
+
+Only trusted local IPv4 networks are supported. HTTP on the LAN is not encrypted. Never forward the panel services to the Internet. Device settings are stored in NVS and are not encrypted by this project. A normal app-only update keeps the partition layout and settings; the firmware migrates the previous v1 settings blob. The companion token should be unique, generated locally and never committed.
+
+## Build and installation
+
+Use ESP-IDF 5.5.4 and target `esp32p4` (see [hardware details](docs/HARDWARE.md)).
+
+```bash
+idf.py set-target esp32p4
+idf.py build
+idf.py -p PORT flash monitor
+```
+
+The repository also provides the static web installer, version metadata and `scripts/build_site.sh` for the existing external website build. No GitHub Actions, binaries, model files or private configuration are committed. See [web installation](docs/WEB_INSTALL.md).
+
+## Related projects
+
+- [Elecrow Local AI Camera Assistant](https://github.com/lepczynski-cloud/Elecrow-Local-AI-Camera-Assistant)
+- [CrowPanel S3 Local Desk AI](https://github.com/lepczynski-cloud/crowpanel_AI_assistant)
+- [ESP32 E-Paper Weather Station](https://github.com/lepczynski-cloud/esp32-e-paper-weather-station)
+- [Rotary Buddy](https://github.com/lepczynski-cloud/CrowPanel-Rotary-Buddy)
+- [Pocket Admin Toolkit](https://admintoolkit.lepczynski.it/)
+- [ASCII Camera Studio](https://ascii.lepczynski.it/)
+
+See [feature roadmap and research](docs/ROADMAP.md), [Polish setup](docs/POLISH.md), and [license](LICENSE). No affiliation with the fictional JARVIS character or commercial voice assistants is implied.

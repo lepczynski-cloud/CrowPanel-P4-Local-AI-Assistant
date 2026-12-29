@@ -1,0 +1,18 @@
+services:
+  hector:
+    build: .
+    ports:
+      - "${HECTOR_BIND_IP:?Set your private LAN IP}:8090:8090"
+    environment:
+      HECTOR_TOKEN: ${HECTOR_TOKEN:?Generate a private token}
+    volumes:
+      - ${MUSIC_DIR:?Set the local or mounted NAS music directory}:/data/music:ro
+      - ${PICTURES_DIR:?Set the local pictures directory}:/data/pictures:ro
+      - ./config:/config:ro
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 512m
+    restart: unless-stopped
