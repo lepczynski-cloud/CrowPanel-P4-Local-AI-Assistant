@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.5
+- Replace browser flashing dialog with a pinned Espressif loader, explicit per-address write and MD5 verification progress, and manual restart.
+- Check silicon revision, security state, flash capacity and existing partition table before writing; full erase is optional.
+- Export separate recovery binaries and a recovery ZIP; validate firmware headers, partition layout and file checksums.
+- Log startup stages and stop on a display initialization failure instead of intentionally restarting in a loop.
+
+
 ## 0.2.4 (development preview)
 
 - Retarget the project to the DHE04107D PCB V1.1 and pre-3.0 ESP32-P4 silicon.

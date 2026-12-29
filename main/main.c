@@ -171,4 +171,49 @@ static void worker(void*a){(void)a;job_t j;char*answer=malloc(ANSWER_MAX);if(!an
  last_wake = now;
  size_t n=0;unsigned energy=0;uint8_t*w=board_record_seconds(&n,2,&energy);if(!w)continue;if(energy<120||queued()||media_active()||atomic_load(&wake_suspended)){free(w);continue;}char phrase[ASK_MAX]={0};bool found=ai_transcribe_wake(&s,w,n,phrase,sizeof phrase)&&wake_match(phrase,s.wake_phrase);free(w);if(found&&!queued()&&!atomic_load(&wake_suspended)&&!media_active()){if(submit(JOB_VOICE,NULL))continue;}
  }}
-void app_main(void){esp_err_t e=nvs_flash_init();if(e==ESP_ERR_NVS_NO_FREE_PAGES||e==ESP_ERR_NVS_NEW_VERSION_FOUND){ESP_LOGE(TAG,"NVS requires recovery; not erasing stored credentials automatically");return;}ESP_ERROR_CHECK(e);state_mutex=xSemaphoreCreateMutex();config_mutex=xSemaphoreCreateMutex();jobs=xQueueCreate(1,sizeof(job_t));if(!state_mutex||!config_mutex||!jobs)return;settings_load();visual_init();media_init();ESP_ERROR_CHECK(board_display_init());board_brightness(settings.brightness);if(board_audio_init()!=ESP_OK)ESP_LOGW(TAG,"Audio unavailable, continuing with touch UI");board_volume(settings.volume);media_sd_mount();ui_init();if(xTaskCreate(worker,"hector",20480,NULL,5,NULL)!=pdPASS){report("ERROR","Could not create assistant worker.",false);return;}if(settings_valid(&settings))submit(JOB_CONNECT,NULL);else report("SETUP","Open Settings to connect to Wi-Fi. LocalAI is optional for weather; SD playback can work offline.",false);}
+void app_main(void)
+{
+    ESP_LOGI(TAG, "Hector boot: DHE04107D PCB V1.1");
+    esp_err_t e = nvs_flash_init();
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "NVS init failed: %s; not erasing stored credentials automatically", esp_err_to_name(e));
+        return;
+    }
+    state_mutex = xSemaphoreCreateMutex();
+    config_mutex = xSemaphoreCreateMutex();
+    jobs = xQueueCreate(1, sizeof(job_t));
+    if (!state_mutex || !config_mutex || !jobs) {
+        ESP_LOGE(TAG, "Unable to allocate startup resources");
+        return;
+    }
+    settings_load();
+    visual_init();
+    media_init();
+    ESP_LOGI(TAG, "Initializing display and touch");
+    e = board_display_init();
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "Display/touch initialization failed: %s; stopping without reboot loop", esp_err_to_name(e));
+        return;
+    }
+    board_brightness(settings.brightness);
+    ESP_LOGI(TAG, "Display ready; initializing audio");
+    if (board_audio_init() != ESP_OK) {
+        ESP_LOGW(TAG, "Audio unavailable, continuing with touch UI");
+    }
+    board_volume(settings.volume);
+    ESP_LOGI(TAG, "Checking microSD");
+    media_sd_mount();
+    ESP_LOGI(TAG, "Creating user interface");
+    ui_init();
+    if (xTaskCreate(worker, "hector", 20480, NULL, 5, NULL) != pdPASS) {
+        report("ERROR", "Could not create assistant worker.", false);
+        ESP_LOGE(TAG, "Could not create assistant worker");
+        return;
+    }
+    ESP_LOGI(TAG, "Hector UI ready");
+    if (settings_valid(&settings)) {
+        submit(JOB_CONNECT, NULL);
+    } else {
+        report("SETUP", "Open Settings to connect to Wi-Fi. LocalAI is optional for weather; SD playback can work offline.", false);
+    }
+}

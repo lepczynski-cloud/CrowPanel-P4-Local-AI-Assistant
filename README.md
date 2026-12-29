@@ -6,7 +6,7 @@ A private, voice-first desktop assistant for the **Elecrow ESP32 P4-Advance HMI 
 
 ![Illustrative preview of the Hector interface](web/assets/panel-preview.svg)
 
-**Version 0.2.4 is a development preview.** For PCB V1.1 (DHE04107D, pre-3.0 P4 silicon) only. Physical hardware and browser flashing are not yet verified. Check [hardware and USB installation notes](docs/HARDWARE.md) before flashing.
+**Version 0.2.5 is a development preview.** For PCB V1.1 (DHE04107D, pre-3.0 P4 silicon) only. Physical hardware and browser flashing are not yet verified. Check [hardware and USB installation notes](docs/HARDWARE.md) before flashing.
 
 ## What Hector does
 
@@ -20,7 +20,7 @@ A private, voice-first desktop assistant for the **Elecrow ESP32 P4-Advance HMI 
 
 ## Getting started
 
-1. Check the V1.1 PCB marking and SKU DHE04107D, and back up the original firmware. First install the V1.1 factory image, not the app-only update. Connect the UART0 data USB and provide adequate power. See [USB installation and recovery](docs/HARDWARE.md#usb-installation).
+1. Check the V1.1 PCB marking and SKU DHE04107D, and back up the original firmware. First install the V1.1 factory image, not the app-only update. Connect the UART0 data USB and provide adequate power. Enter BOOT mode, install and wait for flash verification; then press RESET manually. Full-chip erase is optional. See [USB installation and recovery](docs/HARDWARE.md#usb-installation).
 2. Install or reuse your [LocalAI Docker backend](docs/LOCALAI_SETUP.md). Select chat, speech recognition, TTS and vision models. The settings use the same model IDs as the S3 and camera projects, with `alba` as an example voice. For Polish speech choose compatible models and voices.
 3. Open Settings on Hector, enter your Wi-Fi and LocalAI private IPv4 address, port and model IDs. Save & Connect, then check Health. Wake mode is opt-in.
 4. To use network music, pictures, host metrics and a synchronized clock, run the optional [Hector companion](docs/COMPANION.md) on your LAN. Configure the token and IP on the panel. QNAP can be mounted read-only using a dedicated NAS account. This is file-level playback, not a native Qmusic/Music Station login or access to Qmusic private playlists. Export/create M3U playlists in the shared folder.
