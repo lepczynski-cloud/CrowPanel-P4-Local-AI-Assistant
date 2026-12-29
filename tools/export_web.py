@@ -2,7 +2,15 @@
 """Export only a real ESP-IDF build, deriving flash offsets from flasher_args.json."""
 import hashlib,json,pathlib,subprocess,sys,shutil,re
 ROOT=pathlib.Path(__file__).resolve().parents[1]
-NAME='Local Desk AI Pro'; CHIP='ESP32-P4'; APP=0x10000; FLASH=16*1024*1024
+NAME='Local Desk AI Pro - DHE04107D V1.1'; CHIP='ESP32-P4'; APP=0x10000; FLASH=16*1024*1024
+HARDWARE='CrowPanel P4-Advance HMI Display 7.0 V1.1 (DHE04107D)'
+
+def check_p4_v1_image(raw):
+    assert len(raw) >= 24 and raw[0] == 0xe9 and int.from_bytes(raw[12:14], 'little') == 18, 'Invalid ESP32-P4 image'
+    minimum = int.from_bytes(raw[15:17], 'little')
+    maximum = int.from_bytes(raw[17:19], 'little')
+    assert (minimum, maximum) == (0, 199), f'Wrong P4 silicon target: {minimum}..{maximum}; expected 0..199 for V1.1'
+
 
 def export(build,out):
     build=pathlib.Path(build).resolve();out=pathlib.Path(out).resolve()
@@ -19,9 +27,11 @@ def export(build,out):
         assert a not in range(0x9000,0xf000), 'Unexpected NVS write'
     app=next(p for a,p in parts if a==APP);assert app.stat().st_size<=0x700000
     # Verify app image header contains P4 chip ID (18), magic and ESP application magic.
-    raw=app.read_bytes();assert raw[0]==0xe9 and int.from_bytes(raw[12:14],'little')==18 and raw[32:36]==bytes.fromhex('3254cdab'), 'Invalid P4 app image'
+    raw=app.read_bytes();check_p4_v1_image(raw)
+    assert raw[32:36]==bytes.fromhex('3254cdab'), 'Invalid P4 app image'
+    check_p4_v1_image(next(p for a,p in parts if a==0x2000).read_bytes())
     out.mkdir(parents=True,exist_ok=True)
-    factory=out/'local-desk-ai-pro.factory.bin';update=out/'local-desk-ai-pro.update.bin'
+    factory=out/'local-desk-ai-pro-v1.1.factory.bin';update=out/'local-desk-ai-pro-v1.1.update.bin'
     cmd=[sys.executable,'-m','esptool','--chip','esp32p4','merge_bin','-o',str(factory),'--flash_mode','keep','--flash_size','keep','--flash_freq','keep']
     for a,p in parts: cmd.extend([hex(a),str(p)])
     subprocess.run(cmd,check=True);shutil.copyfile(app,update)
@@ -32,6 +42,6 @@ def export(build,out):
     for file,obj in [('manifest.json',manifest(factory.name,0,True)),('manifest-update.json',manifest(update.name,APP,False))]:
         (out/file).write_text(json.dumps(obj,indent=2)+'\n')
     files={p.name:{'bytes':p.stat().st_size,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()} for p in (factory,update)}
-    (out/'build-info.json').write_text(json.dumps({'name':NAME,'chip':CHIP,'hardware':'CrowPanel Advanced 7 P4 V2.0','version':v,'release_version':v,'normal_update_preserves_settings':True,'files':files},indent=2)+'\n')
+    (out/'build-info.json').write_text(json.dumps({'name':NAME,'chip':CHIP,'hardware':HARDWARE,'sku':'DHE04107D','pcb_revision':'1.1','chip_revision_min':0,'chip_revision_max':199,'version':v,'release_version':v,'normal_update_preserves_settings':True,'files':files},indent=2)+'\n')
     (out/'SHA256SUMS.txt').write_text(''.join(f'{f["sha256"]}  {n}\n' for n,f in files.items()))
 if __name__=='__main__':export(*sys.argv[1:])

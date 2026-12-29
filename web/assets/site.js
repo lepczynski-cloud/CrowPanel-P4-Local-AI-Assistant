@@ -4,11 +4,11 @@ const byId = id => document.getElementById(id);
 const options = {
   factory: {
     manifest: 'manifest.json',
-    expectedParts: [['local-desk-ai-pro.factory.bin', 0]]
+    expectedParts: [['local-desk-ai-pro-v1.1.factory.bin', 0]]
   },
   update: {
     manifest: 'manifest-update.json',
-    expectedParts: [['local-desk-ai-pro.update.bin', 65536]]
+    expectedParts: [['local-desk-ai-pro-v1.1.update.bin', 65536]]
   }
 };
 
@@ -54,8 +54,10 @@ function setVersion(version) {
 async function checkRelease() {
   try {
     const info = await getJson('./firmware/build-info.json');
-    if (info.name !== 'Local Desk AI Pro' || info.chip !== 'ESP32-P4' ||
-        info.hardware !== 'CrowPanel Advanced 7 P4 V2.0' ||
+    if (info.name !== 'Local Desk AI Pro - DHE04107D V1.1' || info.chip !== 'ESP32-P4' ||
+        info.hardware !== 'CrowPanel P4-Advance HMI Display 7.0 V1.1 (DHE04107D)' ||
+        info.sku !== 'DHE04107D' || info.pcb_revision !== '1.1' ||
+        info.chip_revision_min !== 0 || info.chip_revision_max !== 199 ||
         !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(info.version || '') ||
         !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(info.release_version || '') ||
         (info.version !== info.release_version &&
@@ -98,9 +100,25 @@ async function checkRelease() {
 }
 
 let loading = false;
+let installerLoaded = false;
+function syncInstaller() {
+  const board = byId('revisionConfirm').checked;
+  const update = byId('updateConfirm').checked;
+  for (const id of Object.keys(options)) {
+    const area = byId(id + 'Actions');
+    const allowed = board && (id === 'factory' || update);
+    const element = area.querySelector('esp-web-install-button');
+    const button = area.querySelector('[data-enable]');
+    element.hidden = !(installerLoaded && allowed);
+    if (window.isSecureContext && 'serial' in navigator) {
+      button.hidden = installerLoaded && allowed;
+      button.disabled = !allowed || (loading && !installerLoaded);
+    }
+  }
+}
 async function enableInstaller() {
   if (loading) return;
-  if (!byId("revisionConfirm").checked) { byId("browserStatus").textContent = "Confirm the V2.0 hardware marking first."; return; }
+  if (!byId("revisionConfirm").checked) { byId("browserStatus").textContent = "Confirm PCB V1.1 and SKU DHE04107D first."; return; }
   loading = true;
   const buttons = [...document.querySelectorAll('[data-enable]')];
   buttons.forEach(button => {
@@ -113,9 +131,9 @@ async function enableInstaller() {
     if (!customElements.get('esp-web-install-button')) {
       throw new Error('Installer did not initialize');
     }
-    document.querySelectorAll('esp-web-install-button').forEach(element => { element.hidden = false; });
-    buttons.forEach(button => { button.hidden = true; });
-    byId('browserStatus').textContent = 'Browser installer ready. Choose Factory installation or Update firmware above.';
+    installerLoaded = true;
+    syncInstaller();
+    byId('browserStatus').textContent = 'Browser installer ready. Choose Factory installation, or confirm an existing V1.1 installation to update.';
   } catch (error) {
     buttons.forEach(button => {
       button.disabled = false;
@@ -123,6 +141,7 @@ async function enableInstaller() {
     });
     byId('browserStatus').textContent = 'Browser installer could not load. Download the .bin or try again.';
     loading = false;
+    syncInstaller();
   }
 }
 
@@ -130,4 +149,7 @@ document.querySelectorAll('[data-enable]').forEach(button => {
   button.addEventListener('click', enableInstaller);
 });
 
+byId('revisionConfirm').addEventListener('change', syncInstaller);
+byId('updateConfirm').addEventListener('change', syncInstaller);
+syncInstaller();
 checkRelease();

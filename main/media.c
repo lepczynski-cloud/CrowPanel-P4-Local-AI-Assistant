@@ -29,8 +29,8 @@ void media_init(void){lock=xSemaphoreCreateMutex();}
 bool media_active(void){return atomic_load(&active);}
 void media_read(media_view_t *out){memset(out,0,sizeof *out);if(!lock)return;take();out->revision=revision;out->count=count;out->total=total;out->offset=offset;out->position=position;out->level=level;out->active=media_active();out->paused=paused;out->sd_ready=sd_ready;out->kind=kind;snprintf(out->title,sizeof out->title,"%s",title);snprintf(out->error,sizeof out->error,"%s",error);for(unsigned i=0;i<count;i++)snprintf(out->items[i],sizeof out->items[i],"%s",browse[i].title);give();}
 bool media_sd_mount(void){if(!lock)return false;take();bool ready=sd_ready;give();if(ready)return true;
- // Elecrow V2.0 lesson 08: SDMMC 1-bit, CLK43/CMD44/D0=39, separate from C6 SDIO slot1.
- sdmmc_host_t host=SDMMC_HOST_DEFAULT();host.slot=SDMMC_HOST_SLOT_0;host.max_freq_khz=SDMMC_FREQ_DEFAULT;
+ // Elecrow V1.x lesson 08: SDMMC 1-bit, CLK43/CMD44/D0=39, separate from C6 SDIO slot1.
+ sdmmc_host_t host=SDMMC_HOST_DEFAULT();host.slot=SDMMC_HOST_SLOT_0;host.max_freq_khz=10000;
  sdmmc_slot_config_t slot=SDMMC_SLOT_CONFIG_DEFAULT();slot.width=1;slot.clk=GPIO_NUM_43;slot.cmd=GPIO_NUM_44;slot.d0=GPIO_NUM_39;slot.flags=SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
  esp_vfs_fat_sdmmc_mount_config_t cfg={.format_if_mount_failed=false,.max_files=5,.allocation_unit_size=16*1024};
  esp_err_t e=esp_vfs_fat_sdmmc_mount("/sdcard",&host,&slot,&cfg,&sdcard);take();sd_ready=e==ESP_OK;revision++;give();return e==ESP_OK;

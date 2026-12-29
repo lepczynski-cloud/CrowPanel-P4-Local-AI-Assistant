@@ -1,12 +1,12 @@
 # Hector | Local Desk AI Pro
 
-A private, voice-first desktop assistant for the **Elecrow CrowPanel Advanced 7-inch ESP32-P4 (1024 x 600), hardware V2.0**. Hector combines LocalAI conversation and on-demand camera vision with local music, weather, pictures, time and a graphical dashboard. It is an independent project by [Wojciech Lepczyński](https://lepczynski.it/).
+A private, voice-first desktop assistant for the **Elecrow ESP32 P4-Advance HMI Display 7.0 V1.1 (SKU DHE04107D, 1024 x 600)**. Hector combines LocalAI conversation and on-demand camera vision with local music, weather, pictures, time and a graphical dashboard. It is an independent project by [Wojciech Lepczyński](https://lepczynski.it/).
 
 **Project website and browser installer:** [local-desk-ai-p4.lepczynski.it](https://local-desk-ai-p4.lepczynski.it/)
 
 ![Illustrative preview of the Hector interface](web/assets/panel-preview.svg)
 
-**Version 0.2.3 is a development preview.** For CrowPanel P4 V2.0 only. Physical hardware and browser flashing are not yet verified. Check [hardware and USB installation notes](docs/HARDWARE.md) before flashing.
+**Version 0.2.4 is a development preview.** For PCB V1.1 (DHE04107D, pre-3.0 P4 silicon) only. Physical hardware and browser flashing are not yet verified. Check [hardware and USB installation notes](docs/HARDWARE.md) before flashing.
 
 ## What Hector does
 
@@ -20,7 +20,7 @@ A private, voice-first desktop assistant for the **Elecrow CrowPanel Advanced 7-
 
 ## Getting started
 
-1. Check board revision V2.0 and back up the original firmware. Connect the UART0 data USB and provide adequate power. See [USB installation and recovery](docs/HARDWARE.md#usb-installation).
+1. Check the V1.1 PCB marking and SKU DHE04107D, and back up the original firmware. First install the V1.1 factory image, not the app-only update. Connect the UART0 data USB and provide adequate power. See [USB installation and recovery](docs/HARDWARE.md#usb-installation).
 2. Install or reuse your [LocalAI Docker backend](docs/LOCALAI_SETUP.md). Select chat, speech recognition, TTS and vision models. The settings use the same model IDs as the S3 and camera projects, with `alba` as an example voice. For Polish speech choose compatible models and voices.
 3. Open Settings on Hector, enter your Wi-Fi and LocalAI private IPv4 address, port and model IDs. Save & Connect, then check Health. Wake mode is opt-in.
 4. To use network music, pictures, host metrics and a synchronized clock, run the optional [Hector companion](docs/COMPANION.md) on your LAN. Configure the token and IP on the panel. QNAP can be mounted read-only using a dedicated NAS account. This is file-level playback, not a native Qmusic/Music Station login or access to Qmusic private playlists. Export/create M3U playlists in the shared folder.
@@ -66,7 +66,7 @@ Local services are limited to trusted private IPv4 networks. HTTP on the LAN is 
 
 ## Firmware
 
-The firmware targets ESP-IDF 5.5.4 and ESP32-P4. Use the browser installer for factory installation or a compatible app-only update. See [hardware and USB installation](docs/HARDWARE.md). Source code is provided under the [MIT license](LICENSE).
+The firmware targets ESP-IDF 5.5.4 and the pre-3.0 ESP32-P4 silicon family on PCB V1.1 (DHE04107D). Use the browser installer for factory installation or a compatible app-only update. See [hardware and USB installation](docs/HARDWARE.md). Source code is provided under the [MIT license](LICENSE).
 
 ## Related projects
 

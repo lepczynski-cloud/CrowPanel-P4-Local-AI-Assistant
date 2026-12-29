@@ -1,36 +1,37 @@
 # Hardware and USB installation
 
-This preview explicitly targets the **CrowPanel Advanced 7-inch ESP32-P4 hardware V2.0, chip V3.2**. The official product repository also lists V1.0, V1.1, V1.2 and V1.3. The older audio implementation uses a PDM microphone and NS4168 rather than V2.0 ES7210/ES8311. Do not flash this build to V1.x. A different driver/configuration and compatible silicon target are required.
+This development preview targets **Elecrow ESP32 P4-Advance HMI Display 7.0 V1.1, SKU DHE04107D (1024 x 600)** and pre-3.0 ESP32-P4 silicon. Check the marking on the PCB, not only the screen size or product name. Other PCB revisions are not supported by this release. The board and silicon revision are separate identifiers.
 
-| Peripheral | V2.0 target configuration |
+| Peripheral | V1.1 target configuration |
 |---|---|
-| Display | EK79007, MIPI DSI 2 lanes, 1024×600, RGB565, LDO 3 / 2.5 V, backlight GPIO31 |
-| Touch | GT911, I2C0 SDA45/SCL46, RESET40/INT42 |
+| Display | EK79007, MIPI DSI 2 lanes, 1024 x 600, RGB565, LDO3 / 2.5 V, backlight GPIO31 |
+| Touch | GT911, I2C SDA45/SCL46, RESET40/INT42 |
 | Wi-Fi | ESP32-C6 over hosted SDIO, CMD19 CLK18 D0/1/2/3 = 17/16/15/14, reset32 |
-| Camera | MIPI CSI, SC2336 family; SCCB I2C1 SDA12/SCL13, 100 kHz |
-| Audio | ES7210 ADC + ES8311 DAC, shared I2S0 MCLK24/BCLK22/LRCLK21/DOUT23/DIN25; I2C0; active-low amplifier GPIO30 |
-| Flash | 16 MB; P4 bootloader at 0x2000, table 0x8000, NVS 0x9000, factory app 0x10000 |
+| Camera | MIPI CSI, SC2336 family; SCCB SDA12/SCL13, 100 kHz, LDO4 / 3.3 V |
+| Microphone | PDM I2S0, CLK24, DIN26, mono PCM16 at 16 kHz |
+| Speakers | NS4168 I2S1, BCLK22/LRCLK21/DOUT23, amplifier enable GPIO30 active low, software volume |
+| microSD | SDMMC slot 0, CLK43/CMD44/D0=39, 1-bit, 10 MHz |
+| Flash | 16 MB; bootloader 0x2000, table 0x8000, NVS 0x9000, factory app 0x10000 |
 
-The project uses registry drivers rather than copying the S3 pin configuration. The vendor V2.0 camera lesson uses a custom SC2336 tuning JSON; this preview uses the registry component's default tuning, so sensor initialization and image quality may require the vendor tuning. The factory C6 firmware must be compatible with the selected ESP-Hosted version. Do not overwrite the C6 as part of the P4 flash. Use Elecrow's matching recovery image only if needed.
+The V1.1 C6 module uses the revised SDIO data pin order. Keep the matching original C6 firmware; the P4 installer does not update it. ESP-Hosted protocol compatibility, camera sensor tuning and the actual display/audio performance still need verification on a physical V1.1 board. The camera uses default registry component tuning. The audio path duplicates mono playback to both I2S slots, rather than promising independent stereo channels.
 
 References:
 - [Official repository and revision table](https://github.com/Elecrow-RD/CrowPanel-Advanced-7inch-ESP32-P4-HMI-AI-Display-1024x600-IPS-Touch-Screen)
-- [V2.0 IDF course](https://www.elecrow.com/wiki/7inch_P4_V2_IDF_17_Lesson_Course_Guide.html)
-- [V2.0 audio](https://www.elecrow.com/wiki/P4_V2_IDF_11_Playback_After_Recording.html)
-- [V2.0 camera](https://www.elecrow.com/wiki/P4_V2_IDF_13_Camera_Real_Time.html)
-- [V2.0 Wi-Fi](https://www.elecrow.com/wiki/P4_V2_IDF_17_WiFi_Functions.html)
-- [P4 JPEG API](https://docs.espressif.com/projects/esp-idf/en/v5.5.4/esp32p4/api-reference/peripherals/jpeg.html)
+- [V1.x audio](https://www.elecrow.com/wiki/P4_IDF_11_Playback_After_Recording.html)
+- [V1.x microSD](https://www.elecrow.com/wiki/P4_IDF_08_SD_Card_Reading.html)
+- [V1.x AI board reference](https://www.elecrow.com/wiki/P4_7_9_101_AI.html)
+- [ESP-IDF chip revision configuration](https://docs.espressif.com/projects/esp-idf/en/v5.5.4/esp32p4/api-reference/kconfig-reference.html)
 
 ## microSD and audio
 
-The SD mount uses SDMMC slot 0 with CLK43/CMD44/D0=39, 1-bit mode, no automatic formatting, as described in Elecrow's V2.0 lesson. Hosted C6 remains on slot 1. The audio bus is kept at 16 kHz with mono-to-two-channel PCM output; this does not assert independent stereo speakers. The firmware does not drive the new RTC yet. Use a FAT32 card and insert before power-on. See [companion documentation](COMPANION.md) for limitations.
+Use a FAT32 card and insert before power-on. The card is not formatted automatically. See [companion documentation](COMPANION.md) for audio file limitations. The amplifier remains muted while recording; recording and playback are serialized.
 
 ## USB installation
 
-Only use this firmware on CrowPanel Advanced 7-inch ESP32-P4 V2.0. Connect the UART0 data USB port, provide adequate power, and enter bootloader mode if needed. Keep the vendor recovery firmware and back up your original 16 MB P4 flash before installing. The backup can contain private credentials; store it locally.
+Connect the UART0 data USB port, provide adequate power, and enter bootloader mode if needed. Keep the matching vendor recovery image and back up your original 16 MB P4 flash before installing. The backup may contain private credentials; store it locally.
 
-- **Factory installation:** desktop Chrome or Edge, confirm hardware revision, choose Factory. A clean installation replaces prior P4 firmware and clears settings. The merged image is written at 0x0.
-- **Update:** use only after initial installation of this project's identical partition layout. The application is written at 0x10000 and NVS is not overwritten. Do not select erase.
-- The C6 wireless firmware is separate; do not overwrite it. Use the matching Elecrow recovery instructions for your board revision.
+- **Factory installation:** desktop Chrome or Edge, confirm PCB V1.1 and SKU, choose Factory. A clean installation replaces prior P4 firmware and clears settings. The merged image is written at 0x0. This is required for the first V1.1 Hector installation, even if an earlier Hector version was installed.
+- **Update:** use only after initial installation of the V1.1 Hector factory image (0.2.4 or newer) with the identical partition layout. The application is written at 0x10000; NVS is not overwritten. Do not select erase.
+- The C6 wireless firmware is separate; do not overwrite it. Use the matching Elecrow recovery instructions for V1.1 if needed.
 
 Use the installer controls only when valid firmware is available. See the [project README](../README.md) for backend and device configuration.

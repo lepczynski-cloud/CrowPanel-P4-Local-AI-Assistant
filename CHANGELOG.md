@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.4 (development preview)
+
+- Retarget the project to the DHE04107D PCB V1.1 and pre-3.0 ESP32-P4 silicon.
+- Use I2S0 PDM mono capture and I2S1 NS4168 output; software volume and serialized audio access.
+- Enable 3.3 V LDO4 and use a conservative SD card clock.
+- Verify silicon revision headers and label the browser installer for V1.1 only. First installation requires the matching factory image.
+
 ## 0.2.3 (development preview)
 
 - Validate private IPv4 addresses without relying on socket declarations or lwIP compatibility macros.

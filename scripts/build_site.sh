@@ -26,6 +26,9 @@ set +u
 source "$IDF_PATH/export.sh"
 set -u
 idf.py -B build set-target esp32p4
+grep -qx 'CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y' sdkconfig
+grep -qx 'CONFIG_ESP32P4_REV_MIN_FULL=0' sdkconfig
+grep -qx 'CONFIG_ESP32P4_REV_MAX_FULL=199' sdkconfig
 idf.py -B build build
 python tools/export_web.py build web/firmware
 python tools/verify_release.py web/firmware
