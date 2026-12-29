@@ -5,13 +5,21 @@ trap 'echo "P4 build failed; website firmware will not be published." >&2' ERR
 ROOT="$PWD"
 rm -rf web/firmware build sdkconfig
 export IDF_TOOLS_PATH="${IDF_TOOLS_PATH:-$ROOT/.idf/tools}"
-if [[ -z "${IDF_PATH:-}" || ! -f "$IDF_PATH/export.sh" ]]; then
-  export IDF_PATH="$ROOT/.idf/esp-idf"
+LOCAL_IDF="$ROOT/.idf/esp-idf"
+if [[ -z "${IDF_PATH:-}" || ! -f "$IDF_PATH/export.sh" || "$IDF_PATH" == "$LOCAL_IDF" ]]; then
+  export IDF_PATH="$LOCAL_IDF"
   if [[ ! -d "$IDF_PATH/.git" ]]; then
     mkdir -p "$ROOT/.idf"
     git clone --depth 1 --branch v5.5.4 --recursive --shallow-submodules https://github.com/espressif/esp-idf.git "$IDF_PATH"
   fi
+  # The private SDK is used only to build firmware, never to debug USB hardware.
+  python3 tools/build_only_idf.py "$IDF_PATH/tools/tools.json"
   "$IDF_PATH/install.sh" esp32p4
+  # The Linux manifest makes these optional because many hosts preinstall them.
+  missing=()
+  command -v cmake >/dev/null 2>&1 || missing+=(cmake)
+  command -v ninja >/dev/null 2>&1 || missing+=(ninja)
+  if (( ${#missing[@]} )); then python3 "$IDF_PATH/tools/idf_tools.py" install "${missing[@]}"; fi
 fi
 # IDF export scripts can reference unset variables.
 set +u

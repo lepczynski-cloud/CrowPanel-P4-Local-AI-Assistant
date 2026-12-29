@@ -1,28 +1,18 @@
 # Validation
 
-```text
-HECTOR | Local Desk AI Pro 0.2.0
-Source release validation
+Hector 0.2.1 is a source-only development preview based on 0.2.0.
 
-BASE
-- P4 0.1.0, supplied S3 0.6.5 and camera 0.8.7 inspected.
-- Weather station source inspected for actual /api/status schema.
+## Passed
 
-PASSED
-- C11 command parser and configurable wake phrase matching tests.
-- C11 WAV parser tests.
-- Companion integration tests: authenticated HTTP, song catalog, M3U playlist, real FFmpeg PCM stream, RGB565 image conversion, dashboard, path confinement.
-- Synthetic P4 firmware export and release verification tests.
-- Bash, POSIX shell, JavaScript and Python syntax checks.
-- Local HTML assets, duplicate IDs and Markdown file links.
-- Source-only archive, no GitHub workflows, private .env or binary firmware.
-- Illustrative 1024x600 PNG preview rendered and inspected.
+- Host C weather parser tests using cJSON: exact station weather/forecast schema, invalid and stale values, exclusion of sensor data, geocoding, 3-hour sampling, null precipitation, night condition.
+- Build-only SDK tool manifest test: skip OpenOCD and RISC-V GDB, preserve compiler and ROM ELF tools, preserve checksums, idempotent application and reject unexpected manifest.
+- Existing command, wake phrase, and WAV tests.
+- Actual localhost companion integration (HTTP, M3U, FFmpeg PCM, images and access restrictions).
+- Synthetic P4 firmware export/manifest validation (not an actual device image).
+- Bash, Python, JavaScript syntax, links, source-only ZIP integrity and illustrative preview.
 
-NOT VERIFIED
-- Full ESP-IDF compilation, vendor hardware drivers, actual V2.0 device, USB flash, Cloudflare build, Docker image build, real QNAP and weather station connections.
-- Wake uses energy-gated LocalAI STT text matching, not WakeNet; optional and disabled by default.
-- QNAP integration uses an authenticated read-only share mounted on the companion host, not native Qmusic API. M3U/M3U8 playlists, 32 items per loaded queue.
-- SD PCM WAV only; 16 kHz mono playback preview, not hi-fi. Hardware SD/hosted coexistence needs testing.
-- Timer visual only; Polish speech needs configured models and command vocabulary is limited.
-- Settings stored in NVS; LAN HTTP not encrypted. Target V2.0 only.
-```
+## Not verified
+
+Full ESP-IDF compilation, physical CrowPanel P4 V2.0, Cloudflare deployment, live Open-Meteo calls and station HTTP connection were not available in the isolated test environment. The update targets the OpenOCD installation error in the reported build; subsequent compiler/dependency errors may still need fixes. The existing hardware/audio/camera/SD assumptions remain unverified.
+
+Weather parser fixtures are synthetic and reflect the supplied station source and documented Open-Meteo schema. Cached weather is RAM-only. The panel requires a synchronized clock for verified public HTTPS. The local station remains read-only.

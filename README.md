@@ -4,7 +4,7 @@ A private, voice-first desktop assistant for the **Elecrow CrowPanel Advanced 7-
 
 ![Illustrative preview of the Hector interface](web/assets/panel-preview.svg)
 
-**Version 0.2.0 is a development preview.** Source and host-side tests are available; physical P4 hardware, ESP-IDF build and browser flashing still require validation. V1.x boards are not compatible. Check [hardware notes](docs/HARDWARE.md) before flashing.
+**Version 0.2.1 is a development preview.** Source and host-side tests are available; physical P4 hardware, ESP-IDF build and browser flashing still require validation. V1.x boards are not compatible. Check [hardware notes](docs/HARDWARE.md) before flashing.
 
 ## What Hector does
 
@@ -12,7 +12,7 @@ A private, voice-first desktop assistant for the **Elecrow CrowPanel Advanced 7-
 - Optional configurable wake phrase (`Hey Hector`). Disabled by default. When enabled, the device records short chunks, applies an energy gate and sends speech-like chunks to your own LocalAI STT. This is experimental phrase matching, not an always-reliable hardware keyword model. No wake capture during music, TTS, settings or active requests. Tap Talk to pause music and start a conversation.
 - On-demand camera capture and local vision model; voice commands such as “What do you see?” also request a frame.
 - A persistent music dock with elapsed time, play/pause, next/previous, list of songs, M3U/M3U8 playlists, microSD and an amplitude-based decorative visualizer. The right pane expands the library without removing the assistant. Network music is converted to 16 kHz mono PCM; audio quality is intentionally limited in this preview. Playback on the panel does not require the AI model.
-- Weather cards from the author's [ESP32 E-Paper Weather Station](https://github.com/lepczynski-cloud/esp32-e-paper-weather-station), time, timer, pictures and local server dashboard.
+- Graphical current weather and a 24-hour forecast with eight 3-hour samples. Use [Open-Meteo](https://open-meteo.com/) directly, or optionally prefer the author's [ESP32 E-Paper Weather Station](https://github.com/lepczynski-cloud/esp32-e-paper-weather-station). No sensor values in the weather view. Time, timer, pictures and local server dashboard.
 - Voice control of brightness, volume and wake mode. Explicit commands are parsed in firmware; there is no shell access or arbitrary model-driven execution. Music selected by voice needs a Yes/No confirmation. Touch selections play directly.
 - Optional microSD (FAT32, `/music` directory, PCM16 WAV 8-48 kHz mono/stereo). The card is mounted at boot or when selecting microSD after a failed mount. Do not remove while mounted; restart after changing cards. Network playlist support is independent of SD.
 
@@ -22,7 +22,7 @@ A private, voice-first desktop assistant for the **Elecrow CrowPanel Advanced 7-
 2. Install or reuse your [LocalAI Docker backend](docs/LOCALAI_SETUP.md). Select chat, speech recognition, TTS and vision models. The settings use the same model IDs as the S3 and camera projects, with `alba` as an example voice. For Polish speech choose compatible models and voices.
 3. Open Settings on Hector, enter your Wi-Fi and LocalAI private IPv4 address, port and model IDs. Save & Connect, then check Health. Wake mode is opt-in.
 4. To use network music, pictures, host metrics and a synchronized clock, run the optional [Hector companion](docs/COMPANION.md) on your LAN. Configure the token and IP on the panel. QNAP can be mounted read-only using a dedicated NAS account. This is file-level playback, not a native Qmusic/Music Station login or access to Qmusic private playlists. Export/create M3U playlists in the shared folder.
-5. For weather, enter the station private IPv4 in Settings. The checked station version provides a public read-only `/api/status` endpoint; optional Basic/Bearer fields are provided for a different authenticated deployment. No administrative writes are performed.
+5. Weather works with Wi-Fi alone. Tap **Weather > Location**, enter a city or postal code and optional two-letter country code (default `Poznan`, `PL`). Save to load the forecast. To prefer your station, enter its private IPv4; if it is unreachable, invalid, stale or has no forecast, Hector uses the selected Internet location instead. Clear the station address to always use Internet weather. The checked station exposes read-only `/api/status`; optional Basic/Bearer fields are for another authenticated deployment. No administrative writes are performed. [Weather setup](docs/WEATHER.md).
 
 ## Example commands
 
@@ -37,7 +37,7 @@ A private, voice-first desktop assistant for the **Elecrow CrowPanel Advanced 7-
 | Play SD jazz | Find a matching WAV on microSD |
 | Yes / No | Confirm or cancel the pending music selection |
 | Resume music / Next song | Resume or move within the current queue |
-| Show weather | Read station temperatures and display cards |
+| Show weather | Show current weather and an eight-point forecast |
 | Show picture mountains | Find a picture in the configured folder and display it |
 | Show dashboard | Show up to six local server metrics |
 | What time is it? | Display and announce synchronized local time |
@@ -53,17 +53,18 @@ Use the Talk button while music is playing; it pauses first and does not automat
                    /          |           \
    LocalAI (Docker)       companion       weather station
    STT, LLM, TTS, vision  TCP 8090        HTTP /api/status
+                                         or Open-Meteo HTTPS
                          music, pictures, time, dashboard
                             |       |
                          NAS share  local folders
                 microSD WAV works without LocalAI or Wi-Fi
 ```
 
-Only trusted local IPv4 networks are supported. HTTP on the LAN is not encrypted. Never forward the panel services to the Internet. Device settings are stored in NVS and are not encrypted by this project. A normal app-only update keeps the partition layout and settings; the firmware migrates the previous v1 settings blob. The companion token should be unique, generated locally and never committed.
+Local services are limited to trusted private IPv4 networks. HTTP on the LAN is not encrypted. Internet weather uses HTTPS with certificate validation and sends only the selected location to Open-Meteo; time can be synchronized via public NTP. No AI inference or audio is sent to the weather provider. Never forward the panel services to the Internet. Device settings are stored in NVS and are not encrypted by this project. A normal app-only update keeps the partition layout and settings; the firmware migrates previous v1/v2 settings blobs. The companion token should be unique, generated locally and never committed.
 
 ## Build and installation
 
-Use ESP-IDF 5.5.4 and target `esp32p4` (see [hardware details](docs/HARDWARE.md)).
+Use ESP-IDF 5.5.4, Python 3.12 and target `esp32p4` (see [hardware details](docs/HARDWARE.md)).
 
 ```bash
 idf.py set-target esp32p4

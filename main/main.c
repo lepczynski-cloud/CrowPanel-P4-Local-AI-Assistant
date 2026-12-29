@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include <stdatomic.h>
+#include <ctype.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -36,18 +37,39 @@ void state_read(char*s,char*t,bool*b){xSemaphoreTake(state_mutex,portMAX_DELAY);
 void wake_suspend(bool s){atomic_store(&wake_suspended,s);}
 bool confirmation_pending(void){return atomic_load(&pending);}
 bool local_ip(const char*s){struct in_addr ip;if(!s||inet_pton(AF_INET,s,&ip)!=1)return false;uint32_t v=ntohl(ip.s_addr);return (v>>24)==10||(v>>20)==0xac1||(v>>16)==0xc0a8;}
-bool settings_valid(const settings_t*c){if(!local_ip(c->host)||!c->port[0]||(c->companion_host[0]&&!local_ip(c->companion_host))||(c->weather_host[0]&&!local_ip(c->weather_host)))return false;for(const char*p=c->port;*p;p++)if(*p<'0'||*p>'9')return false;long p=strtol(c->port,NULL,10);char phrase[96];normalize(c->wake_phrase,phrase,sizeof phrase);return p>0&&p<=65535&&c->ssid[0]&&c->chat[0]&&c->volume>=0&&c->volume<=100&&c->brightness>=10&&c->brightness<=100&&(!c->wake_enabled||phrase[0])&&c->timezone[0];}
-// Preserve the settings_v1 blob used by 0.1.0; append fields in v2.
+static bool ascii_letter(char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z');}
+bool settings_valid(const settings_t*c){
+ if((c->host[0]&&!local_ip(c->host))||!c->port[0]||(c->companion_host[0]&&!local_ip(c->companion_host))||(c->weather_host[0]&&!local_ip(c->weather_host)))return false;
+ for(const char*p=c->port;*p;p++)if(*p<'0'||*p>'9')return false;
+ if(strlen(c->weather_city)<2)return false;
+ for(const unsigned char*p=(const unsigned char*)c->weather_city;*p;p++)if(*p<32||*p==127)return false;
+ if(c->weather_country[0]&&(strlen(c->weather_country)!=2||!ascii_letter(c->weather_country[0])||!ascii_letter(c->weather_country[1])))return false;
+ long p=strtol(c->port,NULL,10);char phrase[96];normalize(c->wake_phrase,phrase,sizeof phrase);
+ return p>0&&p<=65535&&c->ssid[0]&&(!c->host[0]||c->chat[0])&&c->volume>=0&&c->volume<=100&&c->brightness>=10&&c->brightness<=100&&(!c->wake_enabled||phrase[0])&&c->timezone[0];
+}
+// Preserve both legacy blobs. The v2 length can include up to three bytes of trailing padding.
 typedef struct {char ssid[33],password[65],host[16],port[6],token[128];char chat[96],vision[96],stt[96],tts[96],voice[64];bool speak,polish;int volume,brightness;} old_settings_t;
-void settings_load(void){settings=(settings_t){.port="8080",.chat="gemma-4-e2b-it-qat-q4_0",.vision="moondream2-20250414",.stt="whisper-1",.tts="pocket-tts",.voice="alba",.speak=true,.volume=55,.brightness=80,.wake_phrase="Hey Hector",.timezone="CET-1CEST,M3.5.0,M10.5.0/3",.wake_enabled=false};nvs_handle_t n;if(nvs_open("desk_ai",NVS_READONLY,&n)==ESP_OK){settings_t tmp={0};size_t z=sizeof tmp;if(nvs_get_blob(n,"settings_v2",&tmp,&z)==ESP_OK&&z==sizeof tmp){if(settings_valid(&tmp))settings=tmp;}else{old_settings_t old={0};z=sizeof old;if(nvs_get_blob(n,"settings_v1",&old,&z)==ESP_OK&&z==sizeof old){settings_t migrated=settings;memcpy(&migrated,&old,sizeof old);if(settings_valid(&migrated))settings=migrated;}}nvs_close(n);}setenv("TZ",settings.timezone,1);tzset();}
-bool settings_save(const settings_t*c){if(!settings_valid(c))return false;nvs_handle_t n;if(nvs_open("desk_ai",NVS_READWRITE,&n)!=ESP_OK)return false;bool ok=nvs_set_blob(n,"settings_v2",c,sizeof *c)==ESP_OK&&nvs_commit(n)==ESP_OK;nvs_close(n);if(ok){xSemaphoreTake(config_mutex,portMAX_DELAY);settings=*c;setenv("TZ",settings.timezone,1);tzset();xSemaphoreGive(config_mutex);}return ok;}
+void settings_load(void){
+ settings=(settings_t){.port="8080",.chat="gemma-4-e2b-it-qat-q4_0",.vision="moondream2-20250414",.stt="whisper-1",.tts="pocket-tts",.voice="alba",.speak=true,.volume=55,.brightness=80,.wake_phrase="Hey Hector",.timezone="CET-1CEST,M3.5.0,M10.5.0/3",.wake_enabled=false,.weather_city="Poznan",.weather_country="PL"};
+ nvs_handle_t n;if(nvs_open("desk_ai",NVS_READONLY,&n)==ESP_OK){
+  settings_t tmp={0};size_t z=sizeof tmp;bool loaded=false;
+  if(nvs_get_blob(n,"settings_v3",&tmp,&z)==ESP_OK&&z==sizeof tmp&&settings_valid(&tmp)){settings=tmp;loaded=true;}
+  if(!loaded){z=sizeof tmp;const size_t prefix=offsetof(settings_t,weather_city);
+   if(nvs_get_blob(n,"settings_v2",&tmp,&z)==ESP_OK&&z>=prefix&&z<=prefix+3){settings_t migrated=settings;memcpy(&migrated,&tmp,prefix);if(settings_valid(&migrated)){settings=migrated;loaded=true;}}
+  }
+  if(!loaded){old_settings_t old={0};z=sizeof old;if(nvs_get_blob(n,"settings_v1",&old,&z)==ESP_OK&&z==sizeof old){settings_t migrated=settings;memcpy(&migrated,&old,sizeof old);if(settings_valid(&migrated))settings=migrated;}}
+  nvs_close(n);
+ }
+ setenv("TZ",settings.timezone,1);tzset();
+}
+bool settings_save(const settings_t*c){if(!settings_valid(c))return false;nvs_handle_t n;if(nvs_open("desk_ai",NVS_READWRITE,&n)!=ESP_OK)return false;bool ok=nvs_set_blob(n,"settings_v3",c,sizeof *c)==ESP_OK&&nvs_commit(n)==ESP_OK;nvs_close(n);if(ok){xSemaphoreTake(config_mutex,portMAX_DELAY);settings=*c;setenv("TZ",settings.timezone,1);tzset();xSemaphoreGive(config_mutex);}return ok;}
 void settings_get(settings_t*out){xSemaphoreTake(config_mutex,portMAX_DELAY);*out=settings;xSemaphoreGive(config_mutex);}
 static settings_t config_copy(void){xSemaphoreTake(config_mutex,portMAX_DELAY);settings_t s=settings;xSemaphoreGive(config_mutex);return s;}
 static void wifi_event(void*a,esp_event_base_t base,int32_t id,void*d){if(base==IP_EVENT&&id==IP_EVENT_STA_GOT_IP)atomic_store(&connected,true);else if(base==WIFI_EVENT&&id==WIFI_EVENT_STA_DISCONNECTED)atomic_store(&connected,false);}
 bool wifi_ready(void){return atomic_load(&connected);}
 bool wifi_start(const settings_t*c){if(!settings_valid(c))return false;if(!wifi_initialized){esp_err_t e=esp_netif_init();if(e!=ESP_OK&&e!=ESP_ERR_INVALID_STATE)return false;e=esp_event_loop_create_default();if(e!=ESP_OK&&e!=ESP_ERR_INVALID_STATE)return false;esp_netif_create_default_wifi_sta();wifi_init_config_t init=WIFI_INIT_CONFIG_DEFAULT();if(esp_wifi_init(&init)!=ESP_OK)return false;esp_event_handler_register(WIFI_EVENT,ESP_EVENT_ANY_ID,wifi_event,NULL);esp_event_handler_register(IP_EVENT,IP_EVENT_STA_GOT_IP,wifi_event,NULL);esp_wifi_set_storage(WIFI_STORAGE_RAM);if(esp_wifi_set_mode(WIFI_MODE_STA)!=ESP_OK||esp_wifi_start()!=ESP_OK)return false;wifi_initialized=true;}else esp_wifi_disconnect();atomic_store(&connected,false);wifi_config_t wc={0};memcpy(wc.sta.ssid,c->ssid,strlen(c->ssid));memcpy(wc.sta.password,c->password,strlen(c->password));wc.sta.threshold.authmode=WIFI_AUTH_OPEN;if(esp_wifi_set_config(WIFI_IF_STA,&wc)!=ESP_OK||esp_wifi_connect()!=ESP_OK)return false;for(int k=0;k<100&&!wifi_ready();k++)vTaskDelay(pdMS_TO_TICKS(200));return wifi_ready();}
 bool submit(job_kind_t kind,const char*prompt){if(!jobs)return false;job_t j={.kind=kind,.cfg=config_copy()};snprintf(j.prompt,sizeof j.prompt,"%s",prompt?prompt:"");xSemaphoreTake(state_mutex,portMAX_DELAY);if(busy){xSemaphoreGive(state_mutex);return false;}busy=true;strcpy(current_state,"QUEUED");xSemaphoreGive(state_mutex);if(xQueueSend(jobs,&j,0)!=pdTRUE){report("READY","Unable to queue task.",false);return false;}return true;}
-static void reply(const settings_t*s,const char*text,bool speak){if(speak&&s->speak&&board_audio_ready()&&!media_active()&&wifi_ready()){report("SPEAKING",text,true);ai_speak(s,text);}report(confirmation_pending()?"CONFIRM":waiting_for_selection?"CHOOSE MUSIC":"READY",text,false);}
+static void reply(const settings_t*s,const char*text,bool speak){if(speak&&s->speak&&board_audio_ready()&&!media_active()&&wifi_ready()&&local_ip(s->host)){report("SPEAKING",text,true);ai_speak(s,text);}report(confirmation_pending()?"CONFIRM":waiting_for_selection?"CHOOSE MUSIC":"READY",text,false);}
 static void greet(const settings_t*s){unsigned x=esp_random()%3;if(x==last_greeting)x=(x+1)%3;last_greeting=x;reply(s,s->polish?greetings_pl[x]:greetings[x],true);}
 static void cancel_confirmation(void){atomic_store(&pending,false);confirmation_deadline=0;}
 static bool confirm(const settings_t*s,bool yes,char*out,size_t cap){if(!confirmation_pending()||esp_timer_get_time()>confirmation_deadline){cancel_confirmation();snprintf(out,cap,"No pending action.");return false;}cancel_confirmation();if(!yes){snprintf(out,cap,"Cancelled. Nothing was started.");return true;}bool ok=media_select(s,0);snprintf(out,cap,ok?"Starting music.":"Unable to start music. Check the selected source.");return ok;}
@@ -58,8 +80,8 @@ static bool command(const settings_t*s,const command_t*c,char*out,size_t cap,boo
  case CMD_VOLUME:case CMD_MUTE:next.volume=c->kind==CMD_MUTE?0:c->value==101?s->volume+10:c->value==-1?s->volume-10:c->value; if(next.volume>100)next.volume=100;if(next.volume<0)next.volume=0;changed=true;snprintf(out,cap,"Volume: %d percent.",next.volume);break;
  case CMD_BRIGHTNESS:next.brightness=c->value==101?s->brightness+10:c->value==-1?s->brightness-10:c->value;if(next.brightness>100)next.brightness=100;if(next.brightness<10)next.brightness=10;changed=true;snprintf(out,cap,"Brightness: %d percent.",next.brightness);break;
  case CMD_WAKE_ON:case CMD_WAKE_OFF:next.wake_enabled=c->kind==CMD_WAKE_ON;changed=true;snprintf(out,cap,"Wake phrase %s.",next.wake_enabled?"enabled":"disabled");break;
- case CMD_CLOCK:{visual_clear();char clock[20];if(wifi_ready())companion_clock(s);clock_text(clock,sizeof clock);if(!strcmp(clock,"--:--")){snprintf(out,cap,"Clock not synchronized. Configure the local companion.");break;}visual_clock();snprintf(out,cap,"It is %s.",clock);break;}
- case CMD_WEATHER:visual_clear();station_weather(s,out,cap);break;
+ case CMD_CLOCK:{visual_clear();char clock[20];if(wifi_ready()&&!companion_clock(s))weather_time_sync();clock_text(clock,sizeof clock);if(!strcmp(clock,"--:--")){snprintf(out,cap,"Clock not synchronized. Check Internet time or configure the local companion.");break;}visual_clock();snprintf(out,cap,"It is %s.",clock);break;}
+ case CMD_WEATHER:weather_show(s,out,cap);break;
  case CMD_DASHBOARD:visual_clear();companion_dashboard(s,out,cap);break;
  case CMD_PICTURE:visual_clear();if(c->argument[0])companion_picture(s,c->argument,out,cap);else snprintf(out,cap,"Which picture? Say show picture followed by its name.");break;
  case CMD_VISION:*vision=true;return true;
@@ -75,14 +97,15 @@ static bool command(const settings_t*s,const command_t*c,char*out,size_t cap,boo
 static void handle(job_t*j,char*answer){settings_t*s=&j->cfg;char question[ASK_MAX];snprintf(question,sizeof question,"%s",j->prompt);answer[0]=0;bool vision=j->kind==JOB_VISION;
  // A click on Talk or Vision always stops the music first. No automatic resume.
  if(j->kind==JOB_VOICE||vision||j->kind==JOB_CONNECT){if(!media_pause()){report("ERROR","Audio is still stopping. Please try again.",false);return;}}
- if(j->kind==JOB_CONNECT){cancel_confirmation();waiting_for_selection=false;report("CONNECTING","Connecting to your local network.",true);board_volume(s->volume);board_brightness(s->brightness);ai_clear_history();if(wifi_start(s)){companion_clock(s);greet(s);}else report("OFFLINE","Wi-Fi unavailable. Check network settings and C6 firmware.",false);return;}
+ if(j->kind==JOB_CONNECT){cancel_confirmation();waiting_for_selection=false;report("CONNECTING","Connecting to your local network.",true);board_volume(s->volume);board_brightness(s->brightness);ai_clear_history();if(wifi_start(s)){companion_clock(s);report("CONNECTING","Loading weather for your location.",true);weather_show(s,answer,ANSWER_MAX);if(s->host[0])greet(s);else reply(s,answer[0]?answer:"Wi-Fi connected. LocalAI is optional for weather.",false);}else report("OFFLINE","Wi-Fi unavailable. Check network settings and C6 firmware.",false);return;}
  if(j->kind==JOB_PAUSE){reply(s,media_pause()?"Music paused.":"Unable to stop playback.",false);return;}
  if(j->kind==JOB_RESUME||j->kind==JOB_NEXT||j->kind==JOB_PREVIOUS){cancel_confirmation();waiting_for_selection=false;bool ok=j->kind==JOB_RESUME?media_resume(s):media_step(s,j->kind==JOB_NEXT?1:-1);reply(s,ok?"Music playback started.":"No playable track selected.",false);return;}
  if(j->kind==JOB_SD||j->kind==JOB_LIBRARY){cancel_confirmation();waiting_for_selection=false;library_kind_t k=j->kind==JOB_SD?LIB_SD:!strncmp(j->prompt,"playlists",9)?LIB_PLAYLISTS:LIB_TRACKS;const char*p=strchr(j->prompt,':');unsigned off=p?(unsigned)strtoul(p+1,NULL,10):0;bool ok=media_load(s,k,"",off);reply(s,ok?"Library refreshed. Select a track or playlist.":"Music library unavailable.",false);return;}
  if(j->kind==JOB_SELECT){cancel_confirmation();waiting_for_selection=false;reply(s,media_select(s,(unsigned)strtoul(j->prompt,NULL,10))?"Starting playback.":"Unable to play that item.",false);return;}
  if(j->kind==JOB_YES||j->kind==JOB_NO){confirm(s,j->kind==JOB_YES,answer,ANSWER_MAX);reply(s,answer,true);return;}
  if(j->kind==JOB_CLEAR){cancel_confirmation();waiting_for_selection=false;ai_clear_history();visual_clear();reply(s,"Conversation cleared.",false);return;}
- if(j->kind==JOB_CLOCK||j->kind==JOB_WEATHER||j->kind==JOB_DASHBOARD){visual_clear();if(j->kind!=JOB_CLOCK&&!wifi_ready()){reply(s,"Connect Wi-Fi to read local services.",false);return;}command_t c={.kind=j->kind==JOB_CLOCK?CMD_CLOCK:j->kind==JOB_WEATHER?CMD_WEATHER:CMD_DASHBOARD};command(s,&c,answer,ANSWER_MAX,&vision);reply(s,answer,false);return;}
+ if(j->kind==JOB_CLOCK||j->kind==JOB_WEATHER||j->kind==JOB_DASHBOARD){if(j->kind!=JOB_WEATHER)visual_clear();if(j->kind==JOB_DASHBOARD&&!wifi_ready()){reply(s,"Connect Wi-Fi to read local services.",false);return;}command_t c={.kind=j->kind==JOB_CLOCK?CMD_CLOCK:j->kind==JOB_WEATHER?CMD_WEATHER:CMD_DASHBOARD};command(s,&c,answer,ANSWER_MAX,&vision);reply(s,answer,false);return;}
+ if(!s->host[0]){report("SETUP","Configure LocalAI in Settings to use voice or vision.",false);return;}
  if(!ensure_network(s)){report("OFFLINE","No local Wi-Fi connection. Open Settings.",false);return;}
  if(j->kind==JOB_HEALTH){report("CHECKING","Checking LocalAI model list.",true);bool ok=ai_health(s,answer,ANSWER_MAX);report(ok?"READY":"ERROR",answer,false);return;}
  if(j->kind==JOB_VOICE){visual_clear();report("LISTENING","Speak now. Microphone active for five seconds.",true);size_t n=0;uint8_t*w=board_record(&n);if(!w){report("ERROR","Microphone unavailable.",false);return;}report("TRANSCRIBING","Recognizing speech on your local server.",true);bool ok=ai_transcribe(s,w,n,question,sizeof question);free(w);if(!ok||!question[0]){report("ERROR","No transcription. Check the speech model.",false);return;}}
@@ -96,8 +119,9 @@ static void worker(void*a){(void)a;job_t j;char*answer=malloc(ANSWER_MAX);if(!an
  settings_t s=config_copy();int64_t now=esp_timer_get_time();if(confirmation_pending()&&now>confirmation_deadline){cancel_confirmation();if(!queued())report("READY","Confirmation expired.",false);}
  if(!queued()&&timer_due()){report("TIMER","Your timer has expired.",false);/* Visual alert only; never interrupt music. */}
  if(wifi_ready()&&s.companion_token[0]&&!media_active()&&!atomic_load(&wake_suspended)&&now-last_sync>900000000LL){last_sync=now;if(!queued())companion_clock(&s);}
- if(!s.wake_enabled||!wifi_ready()||!board_audio_ready()||media_active()||atomic_load(&wake_suspended)||confirmation_pending()||queued())continue;
+ if(!queued()&&!atomic_load(&wake_suspended)&&!confirmation_pending()&&!waiting_for_selection&&visual_weather_active())weather_auto_refresh(&s);
+ if(!s.host[0]||!s.wake_enabled||!wifi_ready()||!board_audio_ready()||media_active()||atomic_load(&wake_suspended)||confirmation_pending()||queued())continue;
  // Privacy: only enabled in settings; short chunks with energy gate. No wake capture during music, TTS, or settings.
  if(now-last_wake<200000LL)continue;last_wake=now;size_t n=0;unsigned energy=0;uint8_t*w=board_record_seconds(&n,2,&energy);if(!w)continue;if(energy<120||queued()||media_active()||atomic_load(&wake_suspended)){free(w);continue;}char phrase[ASK_MAX]={0};bool found=ai_transcribe_wake(&s,w,n,phrase,sizeof phrase)&&wake_match(phrase,s.wake_phrase);free(w);if(found&&!queued()&&!atomic_load(&wake_suspended)&&!media_active()){if(submit(JOB_VOICE,NULL))continue;}
  }}
-void app_main(void){esp_err_t e=nvs_flash_init();if(e==ESP_ERR_NVS_NO_FREE_PAGES||e==ESP_ERR_NVS_NEW_VERSION_FOUND){ESP_LOGE(TAG,"NVS requires recovery; not erasing stored credentials automatically");return;}ESP_ERROR_CHECK(e);state_mutex=xSemaphoreCreateMutex();config_mutex=xSemaphoreCreateMutex();jobs=xQueueCreate(1,sizeof(job_t));if(!state_mutex||!config_mutex||!jobs)return;settings_load();visual_init();media_init();ESP_ERROR_CHECK(board_display_init());board_brightness(settings.brightness);if(board_audio_init()!=ESP_OK)ESP_LOGW(TAG,"Audio unavailable, continuing with touch UI");board_volume(settings.volume);media_sd_mount();ui_init();if(xTaskCreate(worker,"hector",20480,NULL,5,NULL)!=pdPASS){report("ERROR","Could not create assistant worker.",false);return;}if(settings_valid(&settings))submit(JOB_CONNECT,NULL);else report("SETUP","Open Settings to connect to your Wi-Fi and LocalAI server. SD playback can work offline.",false);}
+void app_main(void){esp_err_t e=nvs_flash_init();if(e==ESP_ERR_NVS_NO_FREE_PAGES||e==ESP_ERR_NVS_NEW_VERSION_FOUND){ESP_LOGE(TAG,"NVS requires recovery; not erasing stored credentials automatically");return;}ESP_ERROR_CHECK(e);state_mutex=xSemaphoreCreateMutex();config_mutex=xSemaphoreCreateMutex();jobs=xQueueCreate(1,sizeof(job_t));if(!state_mutex||!config_mutex||!jobs)return;settings_load();visual_init();media_init();ESP_ERROR_CHECK(board_display_init());board_brightness(settings.brightness);if(board_audio_init()!=ESP_OK)ESP_LOGW(TAG,"Audio unavailable, continuing with touch UI");board_volume(settings.volume);media_sd_mount();ui_init();if(xTaskCreate(worker,"hector",20480,NULL,5,NULL)!=pdPASS){report("ERROR","Could not create assistant worker.",false);return;}if(settings_valid(&settings))submit(JOB_CONNECT,NULL);else report("SETUP","Open Settings to connect to Wi-Fi. LocalAI is optional for weather; SD playback can work offline.",false);}

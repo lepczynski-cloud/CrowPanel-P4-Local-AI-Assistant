@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "esp_err.h"
 #include "lvgl.h"
+#include "weather_data.h"
 #define APP_NAME "Hector | Local Desk AI Pro"
 #define ASK_MAX 384
 #define ANSWER_MAX 4096
@@ -23,6 +24,8 @@ typedef struct {
     char weather_host[16], weather_token[128], weather_user[33], weather_password[65];
     char timezone[80];
     bool wake_enabled;
+    // v3 fields appended; v2 blob is migrated without erasing NVS.
+    char weather_city[64], weather_country[3];
 } settings_t;
 typedef enum { JOB_CHAT, JOB_VOICE, JOB_VISION, JOB_HEALTH, JOB_CONNECT,
  JOB_LIBRARY, JOB_SELECT, JOB_PAUSE, JOB_RESUME, JOB_NEXT, JOB_PREVIOUS,
@@ -61,13 +64,15 @@ bool ai_transcribe_wake(const settings_t *s, const uint8_t *wav, size_t len, cha
 bool ai_speak(const settings_t *s, const char *text);
 void ai_clear_history(void);
 
-typedef enum { VIEW_CHAT, VIEW_CARDS, VIEW_PICTURE, VIEW_CLOCK } view_kind_t;
+typedef enum { VIEW_CHAT, VIEW_CARDS, VIEW_PICTURE, VIEW_CLOCK, VIEW_WEATHER } view_kind_t;
 typedef struct { char label[48], value[64]; int percent; } card_t;
-typedef struct { unsigned revision; view_kind_t kind; char title[80]; unsigned count; card_t cards[6]; } visual_t;
+typedef struct { unsigned revision; view_kind_t kind; char title[80]; unsigned count; card_t cards[6]; weather_t weather; } visual_t;
 void visual_init(void);
 void visual_clear(void);
 void visual_cards(const char *title, const card_t *cards, unsigned count);
 void visual_clock(void);
+void visual_weather(const weather_t *weather);
+bool visual_weather_active(void);
 void visual_picture(const char *title, const uint8_t *bytes);
 void visual_read(visual_t *out, uint8_t *image, unsigned last_revision);
 void clock_text(char *out, size_t cap);
@@ -79,7 +84,9 @@ uint8_t *companion_get(const settings_t *s, const char *path, size_t limit, size
 bool companion_clock(const settings_t *s);
 bool companion_picture(const settings_t *s, const char *query, char *out, size_t cap);
 bool companion_dashboard(const settings_t *s, char *out, size_t cap);
-bool station_weather(const settings_t *s, char *out, size_t cap);
+bool weather_show(const settings_t *s, char *out, size_t cap);
+void weather_auto_refresh(const settings_t *s);
+bool weather_time_sync(void);
 void url_encode(const char *src,char *out,size_t cap);
 
 typedef enum { LIB_TRACKS, LIB_PLAYLISTS, LIB_SD } library_kind_t;
