@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.3 (development preview)
+
+- Validate private IPv4 addresses without relying on socket declarations or lwIP compatibility macros.
+- Set the project website to https://local-desk-ai-p4.lepczynski.it/.
+
 ## 0.2.2 (development preview)
 
 - Align EK79007 display initialization with the pinned driver API.

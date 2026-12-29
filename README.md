@@ -2,9 +2,11 @@
 
 A private, voice-first desktop assistant for the **Elecrow CrowPanel Advanced 7-inch ESP32-P4 (1024 x 600), hardware V2.0**. Hector combines LocalAI conversation and on-demand camera vision with local music, weather, pictures, time and a graphical dashboard. It is an independent project by [Wojciech Lepczyński](https://lepczynski.it/).
 
+**Project website and browser installer:** [local-desk-ai-p4.lepczynski.it](https://local-desk-ai-p4.lepczynski.it/)
+
 ![Illustrative preview of the Hector interface](web/assets/panel-preview.svg)
 
-**Version 0.2.2 is a development preview.** For CrowPanel P4 V2.0 only. Physical hardware and browser flashing are not yet verified. Check [hardware and USB installation notes](docs/HARDWARE.md) before flashing.
+**Version 0.2.3 is a development preview.** For CrowPanel P4 V2.0 only. Physical hardware and browser flashing are not yet verified. Check [hardware and USB installation notes](docs/HARDWARE.md) before flashing.
 
 ## What Hector does
 

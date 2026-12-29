@@ -18,7 +18,6 @@
 #include "esp_random.h"
 #include "esp_log.h"
 #include "esp_timer.h"
-#include "lwip/inet.h"
 settings_t settings;
 static QueueHandle_t jobs;
 static SemaphoreHandle_t state_mutex,config_mutex;
@@ -36,7 +35,51 @@ void report(const char*s,const char*t,bool b){xSemaphoreTake(state_mutex,portMAX
 void state_read(char*s,char*t,bool*b){xSemaphoreTake(state_mutex,portMAX_DELAY);strcpy(s,current_state);strcpy(t,current_text);*b=busy;xSemaphoreGive(state_mutex);}
 void wake_suspend(bool s){atomic_store(&wake_suspended,s);}
 bool confirmation_pending(void){return atomic_load(&pending);}
-bool local_ip(const char*s){struct in_addr ip;if(!s||inet_pton(AF_INET,s,&ip)!=1)return false;uint32_t v=ntohl(ip.s_addr);return (v>>24)==10||(v>>20)==0xac1||(v>>16)==0xc0a8;}
+// Only canonical dotted-decimal IPv4 in the three RFC1918 ranges.
+// Independent of the socket headers and lwIP compatibility macros.
+bool local_ip(const char *s)
+{
+    if (!s) {
+        return false;
+    }
+
+    unsigned octets[4] = {0};
+    const char *p = s;
+    for (unsigned i = 0; i < 4; ++i) {
+        if (*p < '0' || *p > '9') {
+            return false;
+        }
+        // Reject leading zeroes, just like inet_pton for IPv4.
+        if (*p == '0' && p[1] >= '0' && p[1] <= '9') {
+            return false;
+        }
+        unsigned value = 0;
+        unsigned digits = 0;
+        while (*p >= '0' && *p <= '9') {
+            if (++digits > 3) {
+                return false;
+            }
+            value = value * 10U + (unsigned)(*p - '0');
+            if (value > 255U) {
+                return false;
+            }
+            ++p;
+        }
+        octets[i] = value;
+        if (i < 3) {
+            if (*p != '.') {
+                return false;
+            }
+            ++p;
+        }
+    }
+    if (*p != '\0') {
+        return false;
+    }
+    return octets[0] == 10U ||
+           (octets[0] == 172U && octets[1] >= 16U && octets[1] <= 31U) ||
+           (octets[0] == 192U && octets[1] == 168U);
+}
 static bool ascii_letter(char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z');}
 bool settings_valid(const settings_t*c){
  if((c->host[0]&&!local_ip(c->host))||!c->port[0]||(c->companion_host[0]&&!local_ip(c->companion_host))||(c->weather_host[0]&&!local_ip(c->weather_host)))return false;
