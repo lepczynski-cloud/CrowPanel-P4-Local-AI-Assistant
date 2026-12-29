@@ -35,8 +35,6 @@ docker compose up --build -d
 
 Copy the token into Hector Settings, set the companion IPv4 (leave blank if it is the LocalAI host), save, and choose Library > Songs or Playlists. Check Health for LocalAI separately. Restrict access to port 8090 in the host firewall. The companion is read-only, with both media mounts read-only. Secrets, generated dashboard files and `.env` are ignored by Git.
 
-For debugging from the host, request `/v1/time` or `/v1/catalog?kind=music` with `Authorization: Bearer <your token>`. Do not paste the token into logs or issue reports.
-
 ## 3. Music behavior
 
 Network playback supports MP3, FLAC, WAV, OGG/Opus, M4A, AAC and WMA as accepted by FFmpeg. The gateway streams signed 16-bit little-endian mono PCM at 16000 Hz and converts on demand. The audio path intentionally prioritizes reliable compatibility with the same microphone clock over hi-fi audio or stereo. Pause/resume restarts from the last whole second, not sample-accurately. The queue holds up to 32 entries; playlists longer than 32 items play the first 32. Catalog pages support up to 5000 recognized files and 32 entries per page. Tracks advance automatically within the queue. Track display uses the filename stem, not ID3 tags. While playing music the wake phrase is suspended, and clicking Talk pauses the music. Select Play or say Resume music to continue. The amplitude display is based on actual PCM level with decorative variation, not a frequency spectrum or BPM estimator.
@@ -74,9 +72,9 @@ The exporter writes CPU, RAM, disk, host uptime and optional NVIDIA GPU/VRAM dat
 
 The companion also exposes a local clock source. Hector synchronizes after connecting and periodically while idle. It uses the configured POSIX timezone (default Central European time). A clock without a valid time source displays `--:--` rather than guessing; physical RTC use is planned.
 
-## 5. Weather station
+## Weather
 
-Hector reads `http://STATION_IP/api/status`, using the actual JSON contract from the author's weather station repository (`weather`, `local`, `remote`, `valid`, `temperatureC`, `humidityPercent`, `ageSeconds`). The checked station version provides this read-only endpoint without authentication. Leave optional credentials empty unless your deployment requires them; a token is sent as Bearer, otherwise optional username/password as Basic. No admin tokens or configuration writes are required. The panel displays the weather provider temperature, local DHT reading, humidity and up to three or more remote readings depending on availability, within six cards. Old remote measurements are marked; a missing/invalid reading is not shown as zero.
+Weather is independent of the companion. Hector shows current conditions and a forecast from Open-Meteo or your optional read-only E-Paper Weather Station. See [weather setup](WEATHER.md). Sensor readings are not displayed.
 
 ## Local HTTP contract
 

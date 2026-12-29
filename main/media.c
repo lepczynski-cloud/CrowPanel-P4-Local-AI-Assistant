@@ -50,7 +50,11 @@ static bool send_pcm(const int16_t*b,size_t n,unsigned*frames){if(atomic_load(&s
 static bool net_play(const track_t*t,unsigned start,unsigned*frames){char url[180],auth[160];const char*host=player_cfg.companion_host[0]?player_cfg.companion_host:player_cfg.host;if(!local_ip(host)||strlen(player_cfg.companion_token)<16||!safe_id(t->id)||!wifi_ready())return false;
  snprintf(url,sizeof url,"http://%s:8090/v1/pcm?id=%s&start=%u",host,t->id,start);snprintf(auth,sizeof auth,"Bearer %s",player_cfg.companion_token);
  esp_http_client_config_t cfg={.url=url,.timeout_ms=2500,.disable_auto_redirect=true,.buffer_size=4096};esp_http_client_handle_t c=esp_http_client_init(&cfg);if(!c)return false;esp_http_client_set_header(c,"Authorization",auth);bool ok=false,opened=false;int16_t data[1024];size_t used=0;*frames=start*RATE;
- if(esp_http_client_open(c,0)!=ESP_OK)goto done;esp_http_client_fetch_headers(c);if(esp_http_client_get_status_code(c)!=200||atomic_load(&stop))goto done;if(!board_stream_begin())goto done;opened=true;
+ if (esp_http_client_open(c, 0) != ESP_OK) { goto done; }
+ esp_http_client_fetch_headers(c);
+ if (esp_http_client_get_status_code(c) != 200 || atomic_load(&stop)) { goto done; }
+ if (!board_stream_begin()) { goto done; }
+ opened = true;
  while(!atomic_load(&stop)){int n=esp_http_client_read(c,(char*)data+used,sizeof(data)-used);if(n<0)break;if(n==0){ok=used==0&&*frames>start*RATE&&esp_http_client_is_complete_data_received(c);break;}used+=(size_t)n;size_t even=used&~(size_t)1;if(even&&!send_pcm(data,even/2,frames))break;unsigned char extra=((unsigned char*)data)[used-1];used-=even;if(used)((unsigned char*)data)[0]=extra;}
  done:if(opened)board_stream_end();esp_http_client_close(c);esp_http_client_cleanup(c);return ok;}
 static unsigned le16(const uint8_t*p){return p[0]|((unsigned)p[1]<<8);}static uint32_t le32(const uint8_t*p){return le16(p)|((uint32_t)le16(p+2)<<16);}
@@ -60,7 +64,10 @@ static bool sd_play(const track_t*t,unsigned start,unsigned*frames){FILE*f=fopen
  if((ch!=1&&ch!=2)||rate<8000||rate>48000||!bytes||bytes%(2*ch))goto done;
  uint64_t skip=(uint64_t)start*rate*ch*2;if(skip>=bytes)goto done;if(fseek(f,data+(long)skip,SEEK_SET)!=0||atomic_load(&stop)||!board_stream_begin())goto done;opened=true;uint32_t left=bytes-(uint32_t)skip;*frames=start*RATE;unsigned phase=0;int16_t out[512];size_t n=0;
  while(left&&!atomic_load(&stop)){if(fread(h,1,2*ch,f)!=2*ch)break;left-=2*ch;int32_t v=(int16_t)le16(h);if(ch==2)v=(v+(int16_t)le16(h+2))/2;phase+=RATE;while(phase>=rate){out[n++]=(int16_t)v;phase-=rate;if(n==512){if(!send_pcm(out,n,frames))goto done;n=0;}}}
- if(n&&!atomic_load(&stop)&&!send_pcm(out,n,frames))goto done;ok=left==0;
+ if (n && !atomic_load(&stop) && !send_pcm(out, n, frames)) {
+     goto done;
+ }
+ ok = left == 0;
  done:if(opened)board_stream_end();fclose(f);return ok;}
 static void playback(void*unused){(void)unused;for(;;){take();if(qindex>=qcount||atomic_load(&stop)){give();break;}track_t t=queue[qindex];unsigned start=position;library_kind_t k=queue_kind;snprintf(title,sizeof title,"%s",t.title);error[0]=0;revision++;give();unsigned frames=start*RATE;bool ok=k==LIB_SD?sd_play(&t,start,&frames):net_play(&t,start,&frames);take();position=frames/RATE;level=0;if(atomic_load(&stop)){paused=true;give();break;}if(!ok){snprintf(error,sizeof error,"Playback failed. Check source, format and audio.");paused=true;give();break;}if(qindex+1>=qcount){position=0;paused=false;qindex=0;give();break;}qindex++;position=0;give();}
  take();level=0;atomic_store(&active,false);revision++;give();vTaskDelete(NULL);}

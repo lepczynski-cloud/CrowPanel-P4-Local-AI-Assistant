@@ -22,6 +22,6 @@ Source selection:
 
 Weather loads after network connection. While the weather view is active, it refreshes approximately every 15 minutes, with a two-minute retry after failure. Manual taps can reuse successful data for up to one minute. Current values and station time may be unavailable, and missing values are shown as dashes or omitted. Local-only networks can use station mode without a public API, although without synchronized time the station's report age cannot be determined precisely.
 
-The Wi-Fi and AI settings are preserved during a compatible app-only firmware update. Version 0.2.1 migrates v1/v2 settings and appends the new city/country fields.
+The Wi-Fi and AI settings are preserved during a compatible app-only firmware update. The firmware migrates v1/v2 settings and retains the city/country fields.
 
 Data source: [Open-Meteo weather forecast](https://open-meteo.com/en/docs) and [geocoding](https://open-meteo.com/en/docs/geocoding-api).

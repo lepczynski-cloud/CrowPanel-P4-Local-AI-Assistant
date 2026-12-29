@@ -88,9 +88,15 @@ static void weather_view(const weather_t*w){
  label_limit(label(visualbox,"NEXT 24 HOURS / 3H INTERVALS",2,143,&lv_font_montserrat_14,muted),360);label_limit(label(visualbox,w->stamp,372,143,&lv_font_montserrat_14,muted),212);
  for(unsigned i=0;i<WEATHER_POINTS;i++){
   const weather_point_t*f=&w->points[i];lv_obj_t*tile=panel_at(visualbox,i*74,166,68,124,raised,10);
-  if(f->valid)snprintf(b,sizeof b,"%02u:00",f->hour);else snprintf(b,sizeof b,"--:--");lv_obj_t*l=label(tile,b,0,9,&lv_font_montserrat_14,muted);lv_obj_set_width(l,68);lv_obj_set_style_text_align(l,LV_TEXT_ALIGN_CENTER,0);
-  if(f->valid)snprintf(b,sizeof b,"%.0f C",f->temperature);else snprintf(b,sizeof b,"--");l=label(tile,b,0,35,&lv_font_montserrat_20,ink);lv_obj_set_width(l,68);lv_obj_set_style_text_align(l,LV_TEXT_ALIGN_CENTER,0);
-  if(f->rain_valid)snprintf(b,sizeof b,"P %u%%",f->rain);else snprintf(b,sizeof b,"P --");l=label(tile,b,0,73,&lv_font_montserrat_14,0x65bdf5);lv_obj_set_width(l,68);lv_obj_set_style_text_align(l,LV_TEXT_ALIGN_CENTER,0);
+  if (f->valid) { snprintf(b, sizeof b, "%02u:00", f->hour); }
+  else { snprintf(b, sizeof b, "--:--"); }
+  lv_obj_t*l=label(tile,b,0,9,&lv_font_montserrat_14,muted);lv_obj_set_width(l,68);lv_obj_set_style_text_align(l,LV_TEXT_ALIGN_CENTER,0);
+  if (f->valid) { snprintf(b, sizeof b, "%.0f C", f->temperature); }
+  else { snprintf(b, sizeof b, "--"); }
+  l=label(tile,b,0,35,&lv_font_montserrat_20,ink);lv_obj_set_width(l,68);lv_obj_set_style_text_align(l,LV_TEXT_ALIGN_CENTER,0);
+  if (f->rain_valid) { snprintf(b, sizeof b, "P %u%%", f->rain); }
+  else { snprintf(b, sizeof b, "P --"); }
+  l=label(tile,b,0,73,&lv_font_montserrat_14,0x65bdf5);lv_obj_set_width(l,68);lv_obj_set_style_text_align(l,LV_TEXT_ALIGN_CENTER,0);
   if(f->rain_valid){lv_obj_t*bar=lv_bar_create(tile);lv_obj_set_pos(bar,8,101);lv_obj_set_size(bar,52,5);lv_bar_set_range(bar,0,100);lv_bar_set_value(bar,f->rain,LV_ANIM_OFF);lv_obj_set_style_bg_color(bar,col(0x304960),0);lv_obj_set_style_bg_color(bar,col(0x65bdf5),LV_PART_INDICATOR);}
  }
 }

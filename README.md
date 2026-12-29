@@ -4,7 +4,7 @@ A private, voice-first desktop assistant for the **Elecrow CrowPanel Advanced 7-
 
 ![Illustrative preview of the Hector interface](web/assets/panel-preview.svg)
 
-**Version 0.2.1 is a development preview.** Source and host-side tests are available; physical P4 hardware, ESP-IDF build and browser flashing still require validation. V1.x boards are not compatible. Check [hardware notes](docs/HARDWARE.md) before flashing.
+**Version 0.2.2 is a development preview.** For CrowPanel P4 V2.0 only. Physical hardware and browser flashing are not yet verified. Check [hardware and USB installation notes](docs/HARDWARE.md) before flashing.
 
 ## What Hector does
 
@@ -18,7 +18,7 @@ A private, voice-first desktop assistant for the **Elecrow CrowPanel Advanced 7-
 
 ## Getting started
 
-1. Check board revision V2.0 and back up the original firmware. Connect the UART0 data USB and provide adequate power. Follow [installation instructions](docs/WEB_INSTALL.md).
+1. Check board revision V2.0 and back up the original firmware. Connect the UART0 data USB and provide adequate power. See [USB installation and recovery](docs/HARDWARE.md#usb-installation).
 2. Install or reuse your [LocalAI Docker backend](docs/LOCALAI_SETUP.md). Select chat, speech recognition, TTS and vision models. The settings use the same model IDs as the S3 and camera projects, with `alba` as an example voice. For Polish speech choose compatible models and voices.
 3. Open Settings on Hector, enter your Wi-Fi and LocalAI private IPv4 address, port and model IDs. Save & Connect, then check Health. Wake mode is opt-in.
 4. To use network music, pictures, host metrics and a synchronized clock, run the optional [Hector companion](docs/COMPANION.md) on your LAN. Configure the token and IP on the panel. QNAP can be mounted read-only using a dedicated NAS account. This is file-level playback, not a native Qmusic/Music Station login or access to Qmusic private playlists. Export/create M3U playlists in the shared folder.
@@ -62,25 +62,35 @@ Use the Talk button while music is playing; it pauses first and does not automat
 
 Local services are limited to trusted private IPv4 networks. HTTP on the LAN is not encrypted. Internet weather uses HTTPS with certificate validation and sends only the selected location to Open-Meteo; time can be synchronized via public NTP. No AI inference or audio is sent to the weather provider. Never forward the panel services to the Internet. Device settings are stored in NVS and are not encrypted by this project. A normal app-only update keeps the partition layout and settings; the firmware migrates previous v1/v2 settings blobs. The companion token should be unique, generated locally and never committed.
 
-## Build and installation
+## Firmware
 
-Use ESP-IDF 5.5.4, Python 3.12 and target `esp32p4` (see [hardware details](docs/HARDWARE.md)).
-
-```bash
-idf.py set-target esp32p4
-idf.py build
-idf.py -p PORT flash monitor
-```
-
-The repository also provides the static web installer, version metadata and `scripts/build_site.sh` for the existing external website build. No GitHub Actions, binaries, model files or private configuration are committed. See [web installation](docs/WEB_INSTALL.md).
+The firmware targets ESP-IDF 5.5.4 and ESP32-P4. Use the browser installer for factory installation or a compatible app-only update. See [hardware and USB installation](docs/HARDWARE.md). Source code is provided under the [MIT license](LICENSE).
 
 ## Related projects
 
-- [Elecrow Local AI Camera Assistant](https://github.com/lepczynski-cloud/Elecrow-Local-AI-Camera-Assistant)
-- [CrowPanel S3 Local Desk AI](https://github.com/lepczynski-cloud/crowpanel_AI_assistant)
-- [ESP32 E-Paper Weather Station](https://github.com/lepczynski-cloud/esp32-e-paper-weather-station)
-- [Rotary Buddy](https://github.com/lepczynski-cloud/CrowPanel-Rotary-Buddy)
-- [Pocket Admin Toolkit](https://admintoolkit.lepczynski.it/)
-- [ASCII Camera Studio](https://ascii.lepczynski.it/)
+<table>
+  <tr>
+    <td width="50%"><a href="https://local-desk-ai.lepczynski.it/"><img src="web/assets/projects/local-desk-ai.webp" alt="Original CrowPanel S3 assistant on a desk" width="480"></a><br>
+      <strong>Local Desk AI (ESP32-S3)</strong><br>The original 7-inch touchscreen assistant with a shared local AI backend.<br><a href="https://local-desk-ai.lepczynski.it/">Project site</a> · <a href="https://github.com/lepczynski-cloud/crowpanel_AI_assistant">Source</a></td>
+    <td width="50%"><a href="https://local-vision.lepczynski.it/"><img src="web/assets/projects/local-ai-camera.webp" alt="Actual Elecrow AI Camera Assistant device" width="480"></a><br>
+      <strong>Local AI Camera Assistant</strong><br>A compact local AI companion that can see, listen and speak.<br><a href="https://local-vision.lepczynski.it/">Project site</a> · <a href="https://github.com/lepczynski-cloud/Elecrow-Local-AI-Camera-Assistant">Source</a></td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="https://crowpanel-rotary-buddy.lepczynski.it/"><img src="web/assets/projects/rotary-buddy.webp" alt="Actual CrowPanel Rotary Buddy device on a desk" width="480"></a><br>
+      <strong>CrowPanel Rotary Buddy</strong><br>A rotary media controller and animated desktop companion.<br><a href="https://crowpanel-rotary-buddy.lepczynski.it/">Project site</a> · <a href="https://github.com/lepczynski-cloud/CrowPanel-Rotary-Buddy">Source</a></td>
+    <td width="50%"><a href="https://pocket-arcade.lepczynski.it/"><img src="web/assets/projects/pocket-arcade.webp" alt="Illustrative preview of the six Pocket Arcade games" width="480"></a><br>
+      <strong>CrowPanel Pocket Arcade</strong><br>Six touchscreen games, running without Wi-Fi or a backend.<br><em>Illustrative preview</em><br><a href="https://pocket-arcade.lepczynski.it/">Project site</a> · <a href="https://github.com/lepczynski-cloud/crowpanel-pocket-arcade">Source</a></td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="https://admintoolkit.lepczynski.it/"><img src="web/assets/projects/admin-toolkit.webp" alt="Actual Online Admin Toolkit application screenshot" width="480"></a><br>
+      <strong>Online Admin Toolkit</strong><br>CIDR, chmod, cron, time zones and everyday administration tools.<br><a href="https://admintoolkit.lepczynski.it/">Project site</a> · <a href="https://github.com/lepczynski-cloud/admin-toolkit">Source</a></td>
+    <td width="50%"><a href="https://asciicamera.lepczynski.it/"><img src="web/assets/projects/ascii-camera-studio.webp" alt="Actual ASCII Camera Studio application screenshot" width="480"></a><br>
+      <strong>ASCII Camera Studio</strong><br>Convert camera input, photos and videos to ASCII art locally.<br><a href="https://asciicamera.lepczynski.it/">Project site</a> · <a href="https://github.com/lepczynski-cloud/ascii-camera-studio">Source</a></td>
+  </tr>
+</table>
 
-See [feature roadmap and research](docs/ROADMAP.md), [Polish setup](docs/POLISH.md), and [license](LICENSE). No affiliation with the fictional JARVIS character or commercial voice assistants is implied.
+- [ESP32 E-Paper Weather Station](https://github.com/lepczynski-cloud/esp32-e-paper-weather-station)
+- [ESP32 PC Control Deck](https://github.com/lepczynski-cloud/ESP32-PC-Control-Deck)
+- [ESP32 Admin Pocket Toolkit](https://esp32-admin-toolkit.lepczynski.it/)
+
+[Blog](https://lepczynski.it/) · [YouTube](https://www.youtube.com/@WojciechLepczynski) · [More projects](https://github.com/lepczynski-cloud/)
