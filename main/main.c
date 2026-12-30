@@ -22,12 +22,18 @@
 #include "esp_heap_caps.h"
 #include "esp_attr.h"
 #include "esp_system.h"
+#include "esp_http_server.h"
+#include "esp_mac.h"
 settings_t settings;
 static QueueHandle_t jobs;
 static SemaphoreHandle_t state_mutex,config_mutex;
 static char current_state[64]="BOOT",current_text[ANSWER_MAX]="Initializing Hector.";
 static bool busy=false,wifi_initialized=false;
-static atomic_bool connected,wake_suspended,pending;
+static atomic_bool connected,wake_suspended,pending,setup_ap_on;
+static esp_netif_t *wifi_sta_netif,*wifi_ap_netif;
+static httpd_handle_t setup_httpd;
+static char setup_ap_ssid[33]="Hector-Setup";
+static const char setup_ap_password[]="hector1234";
 static int64_t confirmation_deadline;
 static bool waiting_for_selection;
 static library_kind_t requested_kind;
@@ -94,27 +100,178 @@ bool settings_valid(const settings_t*c){
  long p=strtol(c->port,NULL,10);char phrase[96];normalize(c->wake_phrase,phrase,sizeof phrase);
  return p>0&&p<=65535&&c->ssid[0]&&(!c->host[0]||c->chat[0])&&c->volume>=0&&c->volume<=100&&c->brightness>=10&&c->brightness<=100&&(!c->wake_enabled||phrase[0])&&c->timezone[0];
 }
-// Preserve both legacy blobs. The v2 length can include up to three bytes of trailing padding.
+// Migrate settings written by releases up to 0.3.1. Weather credentials
+// existed in the old binary layout but are deliberately discarded.
+typedef struct {
+    char ssid[33], password[65], host[16], port[6], token[128];
+    char chat[96], vision[96], stt[96], tts[96], voice[64];
+    bool speak, polish;
+    int volume, brightness;
+    char wake_phrase[48], companion_host[16], companion_token[128];
+    char weather_host[16];
+    char weather_token[128], weather_user[33], weather_password[65];
+    char timezone[80];
+    bool wake_enabled;
+    char weather_city[64], weather_country[3];
+} legacy_settings_v3_t;
 typedef struct {char ssid[33],password[65],host[16],port[6],token[128];char chat[96],vision[96],stt[96],tts[96],voice[64];bool speak,polish;int volume,brightness;} old_settings_t;
+static settings_t migrate_legacy(const legacy_settings_v3_t *old, const settings_t *defaults, bool has_location)
+{
+    settings_t migrated=*defaults;
+    memcpy(&migrated,old,offsetof(settings_t,timezone));
+    snprintf(migrated.timezone,sizeof migrated.timezone,"%s",old->timezone);
+    migrated.wake_enabled=old->wake_enabled;
+    if(has_location){
+        snprintf(migrated.weather_city,sizeof migrated.weather_city,"%s",old->weather_city);
+        snprintf(migrated.weather_country,sizeof migrated.weather_country,"%s",old->weather_country);
+    }
+    return migrated;
+}
 void settings_load(void){
  settings=(settings_t){.port="8080",.chat="gemma-4-e2b-it-qat-q4_0",.vision="moondream2-20250414",.stt="whisper-1",.tts="pocket-tts",.voice="alba",.speak=true,.volume=55,.brightness=80,.wake_phrase="Hey Hector",.timezone="CET-1CEST,M3.5.0,M10.5.0/3",.wake_enabled=false,.weather_city="Poznan",.weather_country="PL"};
+ settings_t defaults=settings;
  nvs_handle_t n;if(nvs_open("desk_ai",NVS_READONLY,&n)==ESP_OK){
-  settings_t tmp={0};size_t z=sizeof tmp;bool loaded=false;
-  if(nvs_get_blob(n,"settings_v3",&tmp,&z)==ESP_OK&&z==sizeof tmp&&settings_valid(&tmp)){settings=tmp;loaded=true;}
-  if(!loaded){z=sizeof tmp;const size_t prefix=offsetof(settings_t,weather_city);
-   if(nvs_get_blob(n,"settings_v2",&tmp,&z)==ESP_OK&&z>=prefix&&z<=prefix+3){settings_t migrated=settings;memcpy(&migrated,&tmp,prefix);if(settings_valid(&migrated)){settings=migrated;loaded=true;}}
+  settings_t current={0};size_t z=sizeof current;bool loaded=false;
+  if(nvs_get_blob(n,"settings_v4",&current,&z)==ESP_OK&&z==sizeof current&&settings_valid(&current)){settings=current;loaded=true;}
+  if(!loaded){legacy_settings_v3_t old={0};z=sizeof old;
+   if(nvs_get_blob(n,"settings_v3",&old,&z)==ESP_OK&&z==sizeof old){settings_t migrated=migrate_legacy(&old,&defaults,true);if(settings_valid(&migrated)){settings=migrated;loaded=true;}}
   }
-  if(!loaded){old_settings_t old={0};z=sizeof old;if(nvs_get_blob(n,"settings_v1",&old,&z)==ESP_OK&&z==sizeof old){settings_t migrated=settings;memcpy(&migrated,&old,sizeof old);if(settings_valid(&migrated))settings=migrated;}}
+  if(!loaded){legacy_settings_v3_t old={0};z=sizeof old;const size_t prefix=offsetof(legacy_settings_v3_t,weather_city);
+   if(nvs_get_blob(n,"settings_v2",&old,&z)==ESP_OK&&z>=prefix&&z<=prefix+3){settings_t migrated=migrate_legacy(&old,&defaults,false);if(settings_valid(&migrated)){settings=migrated;loaded=true;}}
+  }
+  if(!loaded){old_settings_t old={0};z=sizeof old;if(nvs_get_blob(n,"settings_v1",&old,&z)==ESP_OK&&z==sizeof old){settings_t migrated=defaults;memcpy(&migrated,&old,sizeof old);if(settings_valid(&migrated))settings=migrated;}}
   nvs_close(n);
  }
  setenv("TZ",settings.timezone,1);tzset();
 }
-bool settings_save(const settings_t*c){if(!settings_valid(c))return false;nvs_handle_t n;if(nvs_open("desk_ai",NVS_READWRITE,&n)!=ESP_OK)return false;bool ok=nvs_set_blob(n,"settings_v3",c,sizeof *c)==ESP_OK&&nvs_commit(n)==ESP_OK;nvs_close(n);if(ok){xSemaphoreTake(config_mutex,portMAX_DELAY);settings=*c;setenv("TZ",settings.timezone,1);tzset();xSemaphoreGive(config_mutex);}return ok;}
+bool settings_save(const settings_t*c){
+ if(!settings_valid(c))return false;
+ nvs_handle_t n;if(nvs_open("desk_ai",NVS_READWRITE,&n)!=ESP_OK)return false;
+ bool ok=nvs_set_blob(n,"settings_v4",c,sizeof *c)==ESP_OK&&nvs_commit(n)==ESP_OK;nvs_close(n);
+ if(ok){xSemaphoreTake(config_mutex,portMAX_DELAY);settings=*c;setenv("TZ",settings.timezone,1);tzset();xSemaphoreGive(config_mutex);}return ok;
+}
 void settings_get(settings_t*out){xSemaphoreTake(config_mutex,portMAX_DELAY);*out=settings;xSemaphoreGive(config_mutex);}
 static settings_t config_copy(void){xSemaphoreTake(config_mutex,portMAX_DELAY);settings_t s=settings;xSemaphoreGive(config_mutex);return s;}
-static void wifi_event(void*a,esp_event_base_t base,int32_t id,void*d){if(base==IP_EVENT&&id==IP_EVENT_STA_GOT_IP)atomic_store(&connected,true);else if(base==WIFI_EVENT&&id==WIFI_EVENT_STA_DISCONNECTED)atomic_store(&connected,false);}
+static void wifi_event(void*a,esp_event_base_t base,int32_t id,void*d){(void)a;(void)d;if(base==IP_EVENT&&id==IP_EVENT_STA_GOT_IP)atomic_store(&connected,true);else if(base==WIFI_EVENT&&id==WIFI_EVENT_STA_DISCONNECTED)atomic_store(&connected,false);}
 bool wifi_ready(void){return atomic_load(&connected);}
-bool wifi_start(const settings_t*c){if(!settings_valid(c))return false;if(!wifi_initialized){esp_err_t e=esp_netif_init();if(e!=ESP_OK&&e!=ESP_ERR_INVALID_STATE)return false;e=esp_event_loop_create_default();if(e!=ESP_OK&&e!=ESP_ERR_INVALID_STATE)return false;esp_netif_create_default_wifi_sta();wifi_init_config_t init=WIFI_INIT_CONFIG_DEFAULT();if(esp_wifi_init(&init)!=ESP_OK)return false;esp_event_handler_register(WIFI_EVENT,ESP_EVENT_ANY_ID,wifi_event,NULL);esp_event_handler_register(IP_EVENT,IP_EVENT_STA_GOT_IP,wifi_event,NULL);esp_wifi_set_storage(WIFI_STORAGE_RAM);if(esp_wifi_set_mode(WIFI_MODE_STA)!=ESP_OK||esp_wifi_start()!=ESP_OK)return false;wifi_initialized=true;}else esp_wifi_disconnect();atomic_store(&connected,false);wifi_config_t wc={0};memcpy(wc.sta.ssid,c->ssid,strlen(c->ssid));memcpy(wc.sta.password,c->password,strlen(c->password));wc.sta.threshold.authmode=WIFI_AUTH_OPEN;if(esp_wifi_set_config(WIFI_IF_STA,&wc)!=ESP_OK||esp_wifi_connect()!=ESP_OK)return false;for(int k=0;k<100&&!wifi_ready();k++)vTaskDelay(pdMS_TO_TICKS(200));return wifi_ready();}
+
+static bool wifi_stack_init(void)
+{
+ if(wifi_initialized)return true;
+ esp_err_t e=esp_netif_init();if(e!=ESP_OK&&e!=ESP_ERR_INVALID_STATE)return false;
+ e=esp_event_loop_create_default();if(e!=ESP_OK&&e!=ESP_ERR_INVALID_STATE)return false;
+ wifi_sta_netif=esp_netif_create_default_wifi_sta();
+ wifi_ap_netif=esp_netif_create_default_wifi_ap();
+ if(!wifi_sta_netif||!wifi_ap_netif)return false;
+ wifi_init_config_t init=WIFI_INIT_CONFIG_DEFAULT();if(esp_wifi_init(&init)!=ESP_OK)return false;
+ esp_event_handler_register(WIFI_EVENT,ESP_EVENT_ANY_ID,wifi_event,NULL);
+ esp_event_handler_register(IP_EVENT,IP_EVENT_STA_GOT_IP,wifi_event,NULL);
+ esp_wifi_set_storage(WIFI_STORAGE_RAM);
+ if(esp_wifi_set_mode(WIFI_MODE_STA)!=ESP_OK||esp_wifi_start()!=ESP_OK)return false;
+ wifi_initialized=true;return true;
+}
+
+static void url_decode_form(const char *src,char *dst,size_t cap)
+{
+ size_t n=0;if(!cap)return;
+ while(*src&&n+1<cap){
+  if(*src=='+'){dst[n++]=' ';src++;continue;}
+  if(*src=='%'&&isxdigit((unsigned char)src[1])&&isxdigit((unsigned char)src[2])){
+   char h[3]={src[1],src[2],0};dst[n++]=(char)strtoul(h,NULL,16);src+=3;continue;
+  }
+  dst[n++]=*src++;
+ }
+ dst[n]=0;
+}
+static bool form_value(const char *body,const char *key,char *out,size_t cap)
+{
+ char encoded[256];if(httpd_query_key_value(body,key,encoded,sizeof encoded)!=ESP_OK){if(cap)out[0]=0;return false;}
+ url_decode_form(encoded,out,cap);return true;
+}
+static void html_escape(const char *src,char *dst,size_t cap)
+{
+ size_t n=0;if(!cap)return;
+ for(;*src&&n+1<cap;src++){
+  const char *r=NULL;switch(*src){case '&':r="&amp;";break;case '<':r="&lt;";break;case '>':r="&gt;";break;case '"':r="&quot;";break;case '\'':r="&#39;";break;default:dst[n++]=*src;continue;}
+  size_t z=strlen(r);if(n+z>=cap)break;memcpy(dst+n,r,z);n+=z;
+ }
+ dst[n]=0;
+}
+static esp_err_t setup_get(httpd_req_t *req)
+{
+ settings_t c=config_copy();char ssid[96],host[64],port[32],city[160],country[16],station[64];
+ html_escape(c.ssid,ssid,sizeof ssid);html_escape(c.host,host,sizeof host);html_escape(c.port,port,sizeof port);
+ html_escape(c.weather_city,city,sizeof city);html_escape(c.weather_country,country,sizeof country);html_escape(c.weather_host,station,sizeof station);
+ char *page=malloc(8192);if(!page)return ESP_ERR_NO_MEM;
+ int n=snprintf(page,8192,
+ "<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1'><title>Hector setup</title>"
+ "<style>body{margin:0;background:#091322;color:#eef8ff;font:16px system-ui}main{max-width:680px;margin:auto;padding:28px}h1{color:#66e4ee}section{background:#122238;border:1px solid #2b405b;border-radius:20px;padding:22px;margin:18px 0}label{display:block;margin:14px 0 6px;color:#a0b9d1}input{width:100%%;box-sizing:border-box;padding:13px;border-radius:10px;border:1px solid #345975;background:#07111e;color:white;font-size:16px}button{width:100%%;padding:15px;margin-top:22px;border:0;border-radius:12px;background:#1f7180;color:white;font-size:18px;font-weight:700}.note{color:#a0b9d1;line-height:1.5}</style></head><body><main>"
+ "<h1>Hector setup</h1><p class=note>Connect the panel to Wi-Fi and choose a weather location. Weather uses Open-Meteo without API keys, logins or tokens.</p>"
+ "<form method=post action=/save><section><h2>Wi-Fi</h2><label>Network name</label><input name=ssid maxlength=32 required value=\"%s\"><label>Password</label><input name=password type=password maxlength=64 placeholder='Leave unchanged if already saved'></section>"
+ "<section><h2>Local AI (optional)</h2><label>LocalAI private IPv4</label><input name=host maxlength=15 value=\"%s\"><label>Port</label><input name=port inputmode=numeric maxlength=5 value=\"%s\"></section>"
+ "<section><h2>Weather</h2><label>City or postal code</label><input name=city maxlength=63 required value=\"%s\"><label>Country code</label><input name=country maxlength=2 value=\"%s\"><label>Local station IPv4 (optional)</label><input name=station maxlength=15 value=\"%s\"><p class=note>The local station is read anonymously from /api/status. When unavailable, Hector automatically uses Open-Meteo.</p></section>"
+ "<button type=submit>Save and connect</button></form><p class=note>Setup AP: %s<br>Address: http://192.168.4.1</p></main></body></html>",
+ ssid,host,port,city,country,station,setup_ap_ssid);
+ if(n<0||n>=8192){free(page);return ESP_FAIL;}
+ httpd_resp_set_type(req,"text/html");esp_err_t e=httpd_resp_send(req,page,n);free(page);return e;
+}
+static esp_err_t setup_save_post(httpd_req_t *req)
+{
+ if(req->content_len<=0||req->content_len>2048){httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Invalid form");return ESP_FAIL;}
+ char *body=calloc(1,(size_t)req->content_len+1);if(!body)return ESP_ERR_NO_MEM;
+ int got=0;while(got<req->content_len){int r=httpd_req_recv(req,body+got,req->content_len-got);if(r<=0){free(body);return ESP_FAIL;}got+=r;}
+ settings_t c=config_copy();char value[256];
+ if(form_value(body,"ssid",value,sizeof value))snprintf(c.ssid,sizeof c.ssid,"%s",value);
+ if(form_value(body,"password",value,sizeof value)&&value[0])snprintf(c.password,sizeof c.password,"%s",value);
+ if(form_value(body,"host",value,sizeof value))snprintf(c.host,sizeof c.host,"%s",value);
+ if(form_value(body,"port",value,sizeof value))snprintf(c.port,sizeof c.port,"%s",value);
+ if(form_value(body,"city",value,sizeof value))snprintf(c.weather_city,sizeof c.weather_city,"%s",value);
+ if(form_value(body,"country",value,sizeof value)){for(size_t i=0;value[i];i++)value[i]=(char)toupper((unsigned char)value[i]);snprintf(c.weather_country,sizeof c.weather_country,"%s",value);}
+ if(form_value(body,"station",value,sizeof value))snprintf(c.weather_host,sizeof c.weather_host,"%s",value);
+ free(body);
+ if(!settings_save(&c)){httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Check SSID, private IPv4 addresses, port and weather location.");return ESP_FAIL;}
+ const char *ok="<!doctype html><meta name=viewport content='width=device-width'><body style='font:18px system-ui;background:#091322;color:#eef8ff;padding:30px'><h1 style='color:#66e4ee'>Saved</h1><p>Hector is connecting. The setup access point remains available until you stop it on the panel or restart.</p></body>";
+ httpd_resp_set_type(req,"text/html");httpd_resp_sendstr(req,ok);submit(JOB_CONNECT,NULL);return ESP_OK;
+}
+static esp_err_t setup_redirect(httpd_req_t *req){httpd_resp_set_status(req,"302 Found");httpd_resp_set_hdr(req,"Location","/");return httpd_resp_send(req,NULL,0);}
+static bool setup_server_start(void)
+{
+ if(setup_httpd)return true;httpd_config_t cfg=HTTPD_DEFAULT_CONFIG();cfg.max_uri_handlers=8;cfg.stack_size=6144;
+ if(httpd_start(&setup_httpd,&cfg)!=ESP_OK)return false;
+ const httpd_uri_t root={.uri="/",.method=HTTP_GET,.handler=setup_get};
+ const httpd_uri_t save={.uri="/save",.method=HTTP_POST,.handler=setup_save_post};
+ const httpd_uri_t generate={.uri="/generate_204",.method=HTTP_GET,.handler=setup_redirect};
+ const httpd_uri_t apple={.uri="/hotspot-detect.html",.method=HTTP_GET,.handler=setup_redirect};
+ const httpd_uri_t ms={.uri="/connecttest.txt",.method=HTTP_GET,.handler=setup_redirect};
+ httpd_register_uri_handler(setup_httpd,&root);httpd_register_uri_handler(setup_httpd,&save);httpd_register_uri_handler(setup_httpd,&generate);httpd_register_uri_handler(setup_httpd,&apple);httpd_register_uri_handler(setup_httpd,&ms);return true;
+}
+bool setup_ap_start(void)
+{
+ if(atomic_load(&setup_ap_on))return true;if(!wifi_stack_init())return false;
+ uint8_t mac[6]={0};esp_read_mac(mac,ESP_MAC_WIFI_SOFTAP);snprintf(setup_ap_ssid,sizeof setup_ap_ssid,"Hector-Setup-%02X%02X",mac[4],mac[5]);
+ wifi_config_t ap={0};snprintf((char*)ap.ap.ssid,sizeof ap.ap.ssid,"%s",setup_ap_ssid);snprintf((char*)ap.ap.password,sizeof ap.ap.password,"%s",setup_ap_password);
+ ap.ap.ssid_len=(uint8_t)strlen(setup_ap_ssid);ap.ap.channel=6;ap.ap.max_connection=4;ap.ap.authmode=WIFI_AUTH_WPA2_PSK;ap.ap.pmf_cfg.required=false;
+ wifi_mode_t mode=settings.ssid[0]?WIFI_MODE_APSTA:WIFI_MODE_AP;
+ if(esp_wifi_set_mode(mode)!=ESP_OK||esp_wifi_set_config(WIFI_IF_AP,&ap)!=ESP_OK)return false;
+ if(!setup_server_start())return false;atomic_store(&setup_ap_on,true);ESP_LOGI(TAG,"Setup AP ready: SSID=%s IP=192.168.4.1",setup_ap_ssid);return true;
+}
+void setup_ap_stop(void)
+{
+ if(setup_httpd){httpd_stop(setup_httpd);setup_httpd=NULL;}if(wifi_initialized)esp_wifi_set_mode(WIFI_MODE_STA);atomic_store(&setup_ap_on,false);ESP_LOGI(TAG,"Setup AP stopped");
+}
+bool setup_ap_active(void){return atomic_load(&setup_ap_on);}
+void setup_ap_describe(char *out,size_t cap)
+{
+ if(!out||!cap)return;if(setup_ap_active())snprintf(out,cap,"Setup AP: %s / password %s / http://192.168.4.1",setup_ap_ssid,setup_ap_password);else snprintf(out,cap,"Setup AP is off");
+}
+bool wifi_start(const settings_t*c)
+{
+ if(!settings_valid(c)||!wifi_stack_init())return false;esp_wifi_disconnect();atomic_store(&connected,false);
+ if(esp_wifi_set_mode(setup_ap_active()?WIFI_MODE_APSTA:WIFI_MODE_STA)!=ESP_OK)return false;
+ wifi_config_t wc={0};memcpy(wc.sta.ssid,c->ssid,strlen(c->ssid));memcpy(wc.sta.password,c->password,strlen(c->password));wc.sta.threshold.authmode=WIFI_AUTH_OPEN;
+ if(esp_wifi_set_config(WIFI_IF_STA,&wc)!=ESP_OK||esp_wifi_connect()!=ESP_OK)return false;
+ for(int k=0;k<100&&!wifi_ready();k++)vTaskDelay(pdMS_TO_TICKS(200));return wifi_ready();
+}
 bool submit(job_kind_t kind,const char*prompt){if(!jobs)return false;job_t j={.kind=kind,.cfg=config_copy()};snprintf(j.prompt,sizeof j.prompt,"%s",prompt?prompt:"");xSemaphoreTake(state_mutex,portMAX_DELAY);if(busy){xSemaphoreGive(state_mutex);return false;}busy=true;strcpy(current_state,"QUEUED");xSemaphoreGive(state_mutex);if(xQueueSend(jobs,&j,0)!=pdTRUE){report("READY","Unable to queue task.",false);return false;}return true;}
 static void reply(const settings_t*s,const char*text,bool speak){if(speak&&s->speak&&board_audio_ready()&&!media_active()&&wifi_ready()&&local_ip(s->host)){report("SPEAKING",text,true);ai_speak(s,text);}report(confirmation_pending()?"CONFIRM":waiting_for_selection?"CHOOSE MUSIC":"READY",text,false);}
 static void greet(const settings_t*s){unsigned x=esp_random()%3;if(x==last_greeting)x=(x+1)%3;last_greeting=x;reply(s,s->polish?greetings_pl[x]:greetings[x],true);}
@@ -144,7 +301,8 @@ static bool command(const settings_t*s,const command_t*c,char*out,size_t cap,boo
 static void handle(job_t*j,char*answer){settings_t*s=&j->cfg;char question[ASK_MAX];snprintf(question,sizeof question,"%s",j->prompt);answer[0]=0;bool vision=j->kind==JOB_VISION;
  // A click on Talk or Vision always stops the music first. No automatic resume.
  if(j->kind==JOB_VOICE||vision||j->kind==JOB_CONNECT){if(!media_pause()){report("ERROR","Audio is still stopping. Please try again.",false);return;}}
- if(j->kind==JOB_CONNECT){cancel_confirmation();waiting_for_selection=false;report("CONNECTING","Connecting to your local network.",true);board_volume(s->volume);board_brightness(s->brightness);ai_clear_history();if(wifi_start(s)){companion_clock(s);report("CONNECTING","Loading weather for your location.",true);weather_show(s,answer,ANSWER_MAX);if(s->host[0])greet(s);else reply(s,answer[0]?answer:"Wi-Fi connected. LocalAI is optional for weather.",false);}else report("OFFLINE","Wi-Fi unavailable. Check network settings and C6 firmware.",false);return;}
+ if(j->kind==JOB_SETUP_AP){char info[180];if(setup_ap_active())setup_ap_stop();else setup_ap_start();setup_ap_describe(info,sizeof info);report(setup_ap_active()?"SETUP AP":"READY",info,false);return;}
+ if(j->kind==JOB_CONNECT){cancel_confirmation();waiting_for_selection=false;report("CONNECTING","Connecting to your local network.",true);board_volume(s->volume);board_brightness(s->brightness);ai_clear_history();if(wifi_start(s)){companion_clock(s);report("CONNECTING","Loading weather for your location.",true);weather_show(s,answer,ANSWER_MAX);if(s->host[0])greet(s);else reply(s,answer[0]?answer:"Wi-Fi connected. LocalAI is optional for weather.",false);}else{setup_ap_start();char info[180];setup_ap_describe(info,sizeof info);report("OFFLINE",info,false);}return;}
  if(j->kind==JOB_PAUSE){reply(s,media_pause()?"Music paused.":"Unable to stop playback.",false);return;}
  if(j->kind==JOB_RESUME||j->kind==JOB_NEXT||j->kind==JOB_PREVIOUS){cancel_confirmation();waiting_for_selection=false;bool ok=j->kind==JOB_RESUME?media_resume(s):media_step(s,j->kind==JOB_NEXT?1:-1);reply(s,ok?"Music playback started.":"No playable track selected.",false);return;}
  if(j->kind==JOB_SD||j->kind==JOB_LIBRARY){cancel_confirmation();waiting_for_selection=false;library_kind_t k=j->kind==JOB_SD?LIB_SD:!strncmp(j->prompt,"playlists",9)?LIB_PLAYLISTS:LIB_TRACKS;const char*p=strchr(j->prompt,':');unsigned off=p?(unsigned)strtoul(p+1,NULL,10):0;bool ok=media_load(s,k,"",off);reply(s,ok?"Library refreshed. Select a track or playlist.":"Music library unavailable.",false);return;}
@@ -317,6 +475,10 @@ void app_main(void)
     if (settings_valid(&settings)) {
         submit(JOB_CONNECT, NULL);
     } else {
-        report("SETUP", "Open Settings to connect to Wi-Fi. LocalAI is optional for weather; SD playback can work offline.", false);
+        if (setup_ap_start()) {
+            char info[180];setup_ap_describe(info,sizeof info);report("SETUP AP",info,false);
+        } else {
+            report("SETUP", "Open Settings to connect to Wi-Fi. LocalAI is optional for weather; SD playback can work offline.", false);
+        }
     }
 }

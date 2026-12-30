@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.2
+
+- Switch the complete EK79007, DPI and LVGL display path from RGB565 to native RGB888 to remove the repeating fabric-like spatial-dither pattern seen on the V1.1 panel.
+- Use two 40-line RGB888 LVGL draw buffers in PSRAM with the existing single scanout framebuffer and DMA2D copy path.
+- Validate the resolved LVGL RGB888 Kconfig selection before publishing firmware.
+- Remove all weather authentication fields from the touchscreen and HTTP setup portal; Open-Meteo and the local `/api/status` station endpoint are used without weather credentials.
+- Add an optional WPA2 setup access point with a mobile-friendly configuration page at `http://192.168.4.1`. It starts automatically when no Wi-Fi is configured or a connection fails, and can be toggled from Settings.
+- Add the HTTP server component and keep previous weather credentials only as cleared migration padding for existing NVS blobs.
+
 ## 0.3.1
 
 - Fix the blank-screen startup failure caused by registering one unsupported 2 MiB LVGL TLSF pool.

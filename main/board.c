@@ -37,7 +37,8 @@
 
 #define W 1024
 #define H 600
-#define LCD_BITS_PER_PIXEL 16
+#define LCD_BITS_PER_PIXEL 24
+#define LCD_BYTES_PER_PIXEL 3
 #define LCD_BACKLIGHT_PWM_GPIO GPIO_NUM_31
 #define LCD_BACKLIGHT_FREQ_HZ 30000
 #define TOUCH_SDA GPIO_NUM_45
@@ -271,12 +272,12 @@ esp_err_t board_display_init(void)
     };
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_dbi(dsi_handle, &dbi_cfg, &dbi_handle), TAG, "DBI IO");
 
-    ESP_LOGI(TAG, "Display stage 4/5: EK79007 1024x600 RGB565 at 51 MHz");
+    ESP_LOGI(TAG, "Display stage 4/5: EK79007 1024x600 RGB888 at 51 MHz");
     const esp_lcd_dpi_panel_config_t dpi_cfg = {
         .dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT,
         .dpi_clock_freq_mhz = 51,
         .virtual_channel = 0,
-        .pixel_format = LCD_COLOR_PIXEL_FORMAT_RGB565,
+        .pixel_format = LCD_COLOR_PIXEL_FORMAT_RGB888,
         .num_fbs = 1,
         .video_timing = {
             .h_size = W,
@@ -315,7 +316,7 @@ esp_err_t board_display_init(void)
              (unsigned)heap_caps_get_largest_free_block(dma_caps),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
 
-    ESP_LOGI(TAG, "Display stage 5/5: native RGB565, DMA2D partial rendering");
+    ESP_LOGI(TAG, "Display stage 5/5: native RGB888, DMA2D partial rendering");
     lvgl_port_cfg_t lv_cfg = ESP_LVGL_PORT_INIT_CONFIG();
     lv_cfg.task_priority = configMAX_PRIORITIES - 4;
     lv_cfg.task_stack = 16 * 1024;
@@ -330,13 +331,15 @@ esp_err_t board_display_init(void)
         .panel_handle = panel_handle,
         .control_handle = panel_handle,
         // V1.1 BSP-style path: one scanout framebuffer, separate LVGL
-        // draw buffers, DMA2D copies. Size is in pixels (60 scanlines).
-        .buffer_size = W * 60,
+        // draw buffers, DMA2D copies. RGB888 avoids the panel-side spatial
+        // dithering that can look like a fabric pattern on flat RGB565 colors.
+        // Size is in pixels (40 scanlines).
+        .buffer_size = W * 40,
         .double_buffer = true,
         .hres = W,
         .vres = H,
         .monochrome = false,
-        .color_format = LV_COLOR_FORMAT_RGB565,
+        .color_format = LV_COLOR_FORMAT_RGB888,
         .rotation = {
             .swap_xy = false,
             .mirror_x = false,
@@ -357,7 +360,7 @@ esp_err_t board_display_init(void)
     display_handle = lvgl_port_add_disp_dsi(&display_cfg, &dsi_display_cfg);
     if (!display_handle) return ESP_ERR_NO_MEM;
     lv_display_set_default(display_handle);
-    ESP_LOGI(TAG, "Display and LVGL ready: one DPI framebuffer, 2 x %u-byte RGB565 draw buffers, DMA2D", (unsigned)(W * 60 * 2));
+    ESP_LOGI(TAG, "Display and LVGL ready: one DPI framebuffer, 2 x %u-byte RGB888 draw buffers, DMA2D", (unsigned)(W * 40 * LCD_BYTES_PER_PIXEL));
     return ESP_OK;
 }
 

@@ -21,15 +21,16 @@ typedef struct {
     bool speak, polish;
     int volume, brightness;
     char wake_phrase[48], companion_host[16], companion_token[128];
-    char weather_host[16], weather_token[128], weather_user[33], weather_password[65];
+    char weather_host[16];
     char timezone[80];
     bool wake_enabled;
-    // v3 fields appended; v2 blob is migrated without erasing NVS.
+    // Current settings_v4 fields; older v1/v2/v3 blobs are migrated in main.c.
     char weather_city[64], weather_country[3];
 } settings_t;
 typedef enum { JOB_CHAT, JOB_VOICE, JOB_VISION, JOB_HEALTH, JOB_CONNECT,
  JOB_LIBRARY, JOB_SELECT, JOB_PAUSE, JOB_RESUME, JOB_NEXT, JOB_PREVIOUS,
- JOB_WEATHER, JOB_DASHBOARD, JOB_CLOCK, JOB_YES, JOB_NO, JOB_SD, JOB_CLEAR } job_kind_t;
+ JOB_WEATHER, JOB_DASHBOARD, JOB_CLOCK, JOB_YES, JOB_NO, JOB_SD, JOB_CLEAR,
+ JOB_SETUP_AP } job_kind_t;
 typedef struct {job_kind_t kind; char prompt[ASK_MAX]; settings_t cfg;} job_t;
 extern settings_t settings;
 void settings_load(void);
@@ -39,6 +40,10 @@ bool settings_valid(const settings_t *cfg);
 bool local_ip(const char *s);
 bool wifi_start(const settings_t *cfg);
 bool wifi_ready(void);
+bool setup_ap_start(void);
+void setup_ap_stop(void);
+bool setup_ap_active(void);
+void setup_ap_describe(char *out, size_t cap);
 bool submit(job_kind_t kind, const char *prompt);
 void report(const char *state, const char *text, bool busy);
 void state_read(char *state, char *text, bool *busy);

@@ -88,10 +88,10 @@ bool weather_time_sync(void){
  return time(NULL)>=1700000000;
 }
 static bool same_location(const settings_t*a,const settings_t*b){
- return !strcmp(a->weather_city,b->weather_city)&&!strcmp(a->weather_country,b->weather_country)&&!strcmp(a->weather_host,b->weather_host)&&!strcmp(a->weather_token,b->weather_token)&&!strcmp(a->weather_user,b->weather_user)&&!strcmp(a->weather_password,b->weather_password);
+ return !strcmp(a->weather_city,b->weather_city)&&!strcmp(a->weather_country,b->weather_country)&&!strcmp(a->weather_host,b->weather_host);
 }
 static bool read_station(const settings_t*s,weather_t*w){
- size_t n;uint8_t*r=get(s->weather_host,80,"/api/status",s->weather_token,s->weather_user,s->weather_password,32768,&n);
+ size_t n;uint8_t*r=get(s->weather_host,80,"/api/status",NULL,NULL,NULL,32768,&n);
  if (!r) { return false; }
  bool ok = weather_parse_station((const char*)r, n, (long long)time(NULL), w);
  free(r);
