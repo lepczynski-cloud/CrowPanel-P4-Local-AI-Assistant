@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1
+
+- Fix the blank-screen startup failure caused by registering one unsupported 2 MiB LVGL TLSF pool.
+- Register PSRAM as 32 independent 64 KiB pools, matching LVGL 9.2.2 allocator limits.
+- Replace the invalid 256 KiB allocator probe with 24 simultaneous 24 KiB allocations across multiple pools.
+- Adjust UI memory health checks for chunked pools while preserving the Elecrow-style single DPI framebuffer and partial double buffering.
+- Keep the V1.1 MIPI DSI, EK79007, ESP-Hosted, touch, audio and installer configuration unchanged.
+
 ## 0.3.0
 
 - Extend LVGL's builtin allocator with a dedicated 2 MiB PSRAM pool; check allocation and heap integrity during startup.

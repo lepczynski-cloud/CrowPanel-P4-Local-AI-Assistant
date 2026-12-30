@@ -24,7 +24,12 @@ static bool ui_memory_available(const char *stage)
 {
     lv_mem_monitor_t m;
     lv_mem_monitor(&m);
-    if (m.free_size >= 128U * 1024U && m.free_biggest_size >= 64U * 1024U) return true;
+    /*
+     * The allocator is intentionally composed of 64 KiB TLSF pools. After
+     * allocator metadata, the largest usable block is slightly below 64 KiB,
+     * so testing for a full 64 KiB block would reject a healthy allocator.
+     */
+    if (m.free_size >= 384U * 1024U && m.free_biggest_size >= 48U * 1024U) return true;
     ESP_LOGE(UI_TAG, "%s: insufficient LVGL memory: free=%u largest=%u", stage,
              (unsigned)m.free_size, (unsigned)m.free_biggest_size);
     return false;

@@ -52,10 +52,31 @@ static esp_lcd_panel_handle_t panel_handle;
 static esp_lcd_panel_io_handle_t dbi_handle;
 static esp_lcd_dsi_bus_handle_t dsi_handle;
 static lv_display_t *display_handle;
-#define LVGL_PSRAM_POOL_BYTES (2U * 1024U * 1024U)
-#define LVGL_PROBE_BYTES (256U * 1024U)
-// The TLSF pool is owned by LVGL for the lifetime of the display.
-static void *lvgl_psram_pool;
+
+/*
+ * LVGL 9.2.2 sizes its built-in TLSF allocator from LV_MEM_SIZE. With the
+ * project's deliberately small 64 KiB internal arena, one call to
+ * lv_mem_add_pool() cannot register a multi-megabyte block. The maximum
+ * accepted pool is roughly LV_MEM_SIZE plus allocator overhead.
+ *
+ * Keep the small internal arena for early boot and ESP-Hosted, then extend
+ * LVGL with independent 64 KiB PSRAM pools. This is the same allocation
+ * pattern used by established ESP32-P4 projects and lets LVGL satisfy many
+ * normal widget/style allocations without requiring one huge TLSF block.
+ */
+#define LVGL_PSRAM_TOTAL_BYTES (2U * 1024U * 1024U)
+#define LVGL_PSRAM_CHUNK_BYTES (64U * 1024U)
+#define LVGL_PSRAM_POOL_COUNT (LVGL_PSRAM_TOTAL_BYTES / LVGL_PSRAM_CHUNK_BYTES)
+#define LVGL_PROBE_BLOCK_BYTES (24U * 1024U)
+#define LVGL_PROBE_BLOCK_COUNT 24U
+
+_Static_assert(LVGL_PSRAM_CHUNK_BYTES <= LV_MEM_SIZE,
+               "LVGL PSRAM chunks must not exceed the built-in TLSF pool limit");
+_Static_assert((LVGL_PSRAM_TOTAL_BYTES % LVGL_PSRAM_CHUNK_BYTES) == 0,
+               "LVGL PSRAM target must contain whole TLSF pools");
+
+static void *lvgl_psram_pools[LVGL_PSRAM_POOL_COUNT];
+static unsigned lvgl_psram_pool_count;
 static esp_lcd_panel_io_handle_t touch_io_handle;
 static esp_lcd_touch_handle_t touch_handle;
 static lv_indev_t *touch_indev;
@@ -125,51 +146,90 @@ bool board_audio_ready(void)
     return audio_ready;
 }
 
-// LVGL 9.2.2 uses a separate 64 KiB TLSF arena by default. Extend it in
-// PSRAM instead of increasing the static internal-RAM arena (Hosted needs RAM).
+// LVGL 9.2.2 uses a separate 64 KiB TLSF arena by default. Extend it with
+// multiple 64 KiB PSRAM pools instead of one unsupported 2 MiB pool.
 static esp_err_t display_lvgl_memory_init(void)
 {
     if (!lvgl_port_lock(1000)) return ESP_ERR_TIMEOUT;
     esp_err_t result = ESP_ERR_NO_MEM;
-    lvgl_psram_pool = heap_caps_aligned_alloc(64, LVGL_PSRAM_POOL_BYTES,
-                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!lvgl_psram_pool) {
-        ESP_LOGE(TAG, "LVGL: cannot allocate 2 MiB PSRAM arena");
+
+    if (LVGL_PSRAM_CHUNK_BYTES > LV_MEM_SIZE) {
+        ESP_LOGE(TAG, "LVGL pool chunk (%u) exceeds LV_MEM_SIZE (%u)",
+                 (unsigned)LVGL_PSRAM_CHUNK_BYTES, (unsigned)LV_MEM_SIZE);
         goto done;
     }
-    if (!lv_mem_add_pool(lvgl_psram_pool, LVGL_PSRAM_POOL_BYTES)) {
-        heap_caps_free(lvgl_psram_pool);
-        lvgl_psram_pool = NULL;
-        ESP_LOGE(TAG, "LVGL: cannot register PSRAM arena");
+
+    lvgl_psram_pool_count = 0;
+    for (unsigned i = 0; i < LVGL_PSRAM_POOL_COUNT; ++i) {
+        void *pool = heap_caps_aligned_alloc(64, LVGL_PSRAM_CHUNK_BYTES,
+                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!pool) {
+            ESP_LOGE(TAG, "LVGL: PSRAM allocation failed at pool %u/%u",
+                     i + 1U, (unsigned)LVGL_PSRAM_POOL_COUNT);
+            break;
+        }
+        if (!lv_mem_add_pool(pool, LVGL_PSRAM_CHUNK_BYTES)) {
+            heap_caps_free(pool);
+            ESP_LOGE(TAG, "LVGL: registration failed at pool %u/%u",
+                     i + 1U, (unsigned)LVGL_PSRAM_POOL_COUNT);
+            break;
+        }
+        // Once registered, backing storage belongs to LVGL until reboot.
+        lvgl_psram_pools[lvgl_psram_pool_count++] = pool;
+    }
+
+    const size_t added_bytes = (size_t)lvgl_psram_pool_count * LVGL_PSRAM_CHUNK_BYTES;
+    if (added_bytes < 1024U * 1024U) {
+        ESP_LOGE(TAG, "LVGL: only %u KiB of PSRAM pools registered; at least 1024 KiB required",
+                 (unsigned)(added_bytes / 1024U));
         goto done;
     }
-    // Once registered, never free this backing storage while LVGL is alive.
+
     lv_mem_monitor_t monitor;
     lv_mem_monitor(&monitor);
-    ESP_LOGI(TAG, "LVGL pool: total=%u free=%u largest=%u",
+    ESP_LOGI(TAG, "LVGL PSRAM pools: %u x %u KiB (%u KiB added); total=%u free=%u largest=%u",
+             lvgl_psram_pool_count,
+             (unsigned)(LVGL_PSRAM_CHUNK_BYTES / 1024U),
+             (unsigned)(added_bytes / 1024U),
              (unsigned)monitor.total_size, (unsigned)monitor.free_size,
              (unsigned)monitor.free_biggest_size);
-    if (monitor.free_biggest_size < 1024U * 1024U) {
-        ESP_LOGE(TAG, "LVGL: expanded arena is smaller than expected");
+    if (monitor.free_size < 768U * 1024U || monitor.free_biggest_size < 48U * 1024U) {
+        ESP_LOGE(TAG, "LVGL: expanded allocator is smaller than required");
         goto done;
     }
-    // Test the actual LVGL allocator, not only ESP-IDF's PSRAM heap.
-    uint8_t *probe = lv_malloc(LVGL_PROBE_BYTES);
-    if (!probe) goto done;
-    volatile uint8_t *check = probe;
-    for (size_t i = 0; i < LVGL_PROBE_BYTES; i += 4096) check[i] = (uint8_t)(i / 4096);
-    check[LVGL_PROBE_BYTES - 1] = 0xA5;
-    bool passed = check[LVGL_PROBE_BYTES - 1] == 0xA5;
-    for (size_t i = 0; i < LVGL_PROBE_BYTES; i += 4096) {
-        if (check[i] != (uint8_t)(i / 4096)) passed = false;
+
+    // Test several independent pools. A single 256 KiB allocation is invalid
+    // by design with a 64 KiB TLSF pool limit, while normal LVGL objects are
+    // much smaller and can be distributed across the registered pools.
+    uint8_t *probe[LVGL_PROBE_BLOCK_COUNT] = {0};
+    bool passed = true;
+    unsigned allocated = 0;
+    for (; allocated < LVGL_PROBE_BLOCK_COUNT; ++allocated) {
+        probe[allocated] = lv_malloc(LVGL_PROBE_BLOCK_BYTES);
+        if (!probe[allocated]) {
+            passed = false;
+            break;
+        }
+        memset(probe[allocated], (int)(0x30U + allocated), LVGL_PROBE_BLOCK_BYTES);
+        probe[allocated][0] = (uint8_t)allocated;
+        probe[allocated][LVGL_PROBE_BLOCK_BYTES - 1U] = (uint8_t)(0xA5U ^ allocated);
     }
-    lv_free(probe);
+    for (unsigned i = 0; i < allocated; ++i) {
+        if (probe[i][0] != (uint8_t)i ||
+            probe[i][LVGL_PROBE_BLOCK_BYTES - 1U] != (uint8_t)(0xA5U ^ i)) {
+            passed = false;
+        }
+    }
+    for (unsigned i = 0; i < allocated; ++i) {
+        lv_free(probe[i]);
+    }
     if (!passed || lv_mem_test() != LV_RESULT_OK) {
         ESP_LOGE(TAG, "LVGL: allocator self-check failed");
         result = ESP_FAIL;
         goto done;
     }
-    ESP_LOGI(TAG, "LVGL allocator self-check OK (256 KiB allocation, page checks, TLSF integrity)");
+    ESP_LOGI(TAG, "LVGL allocator self-check OK (%u x %u KiB allocations, TLSF integrity)",
+             allocated, (unsigned)(LVGL_PROBE_BLOCK_BYTES / 1024U));
     result = ESP_OK;
 done:
     lvgl_port_unlock();
