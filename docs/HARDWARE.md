@@ -37,7 +37,11 @@ Run them in that order. This separates a physical audio fault from a model or ne
 
 ## microSD and audio
 
-Use a FAT32 card and insert before power-on. The card is not formatted automatically. See [companion documentation](COMPANION.md) for audio file limitations. The amplifier remains muted while recording; recording and playback are serialized.
+Use a single primary **FAT32** partition, not NTFS. The card is not formatted automatically. For the broadest compatibility use 16 KiB or 32 KiB allocation units and insert or remove the card only while the panel is powered off. Cards larger than 32 GB can still work when manually formatted as FAT32, although some desktop operating-system format dialogs do not offer FAT32 for larger media.
+
+On mount Hector creates `/music`, `/pictures`, `/photos` and `/playlists`. Direct audio supports MP3 and PCM16 WAV under `/music`, including nested folders. JPEG files under `/pictures` can be listed and displayed; camera captures are written to `/photos`. Settings reports card presence, capacity, free space and media counts. The `/playlists` directory is reserved; named M3U/M3U8 playlists are currently supplied by the network/QNAP library.
+
+The amplifier remains muted while recording; recording and playback are serialized. Wake-phrase capture is disabled while music is playing. Pressing Talk pauses playback, and Hector can offer to resume it through the Yes/No confirmation after the interaction. See [companion documentation](COMPANION.md) for network audio formats.
 
 ## USB installation
 

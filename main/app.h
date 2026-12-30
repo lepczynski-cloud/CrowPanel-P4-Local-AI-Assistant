@@ -36,7 +36,7 @@ typedef enum { JOB_CHAT, JOB_VOICE, JOB_VISION, JOB_HEALTH, JOB_CONNECT,
  JOB_LIBRARY, JOB_SELECT, JOB_PAUSE, JOB_RESUME, JOB_NEXT, JOB_PREVIOUS,
  JOB_WEATHER, JOB_DASHBOARD, JOB_CLOCK, JOB_YES, JOB_NO, JOB_SD, JOB_CLEAR,
  JOB_SETUP_AP, JOB_TEST_SPEAKER, JOB_TEST_MIC, JOB_TEST_CAMERA, JOB_TEST_VOICE,
- JOB_SHUFFLE, JOB_NAS_DISCOVER } job_kind_t;
+ JOB_SHUFFLE, JOB_NAS_DISCOVER, JOB_SD_STATUS, JOB_SD_PICTURES, JOB_SAVE_PHOTO } job_kind_t;
 typedef struct {job_kind_t kind; char prompt[ASK_MAX]; settings_t cfg;} job_t;
 extern settings_t settings;
 void settings_load(void);
@@ -111,7 +111,15 @@ void url_encode(const char *src,char *out,size_t cap);
 
 typedef enum { LIB_TRACKS, LIB_PLAYLISTS, LIB_SD, LIB_NAS_FOLDERS } library_kind_t;
 typedef struct { char id[25], title[96], path[256]; } track_t;
-typedef struct { unsigned revision, count, total, offset, position, level; bool active, paused, sd_ready, shuffle; library_kind_t kind; char title[96], error[120]; char items[MEDIA_MAX][96]; } media_view_t;
+typedef struct {
+    unsigned revision, count, total, offset, position, level;
+    bool active, paused, sd_ready, shuffle;
+    uint64_t sd_total_bytes, sd_free_bytes;
+    unsigned sd_music_count, sd_picture_count;
+    library_kind_t kind;
+    char title[96], error[120];
+    char items[MEDIA_MAX][96];
+} media_view_t;
 void media_init(void);
 void media_read(media_view_t *out);
 bool media_active(void);
@@ -125,3 +133,17 @@ bool media_folder_at(unsigned index, char *out, size_t cap);
 void media_set_shuffle(bool enabled);
 bool media_shuffle_enabled(void);
 bool media_sd_mount(void);
+
+typedef struct {
+    bool mounted;
+    uint64_t total_bytes, free_bytes;
+    unsigned music_count, picture_count;
+    char detail[96];
+} storage_status_t;
+bool storage_mount(void);
+bool storage_refresh(void);
+void storage_status(storage_status_t *out);
+bool storage_status_cards(char *out, size_t cap);
+bool storage_save_camera_photo(char *out, size_t cap);
+bool storage_list_pictures(const char *query, char *out, size_t cap);
+bool storage_show_picture(const char *query, char *out, size_t cap);

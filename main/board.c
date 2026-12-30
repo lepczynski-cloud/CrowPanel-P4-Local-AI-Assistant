@@ -46,6 +46,8 @@
 #define TOUCH_RST GPIO_NUM_40
 #define TOUCH_INT GPIO_NUM_42
 
+_Static_assert(LV_COLOR_DEPTH == 24, "Hector RGB888 display path requires LV_COLOR_DEPTH=24");
+
 static const char *TAG = "P4-V1.1";
 static i2c_master_bus_handle_t bus;
 static esp_ldo_channel_handle_t ldo, ldo4;

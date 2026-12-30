@@ -6,18 +6,18 @@ A private, voice-first desktop assistant for the **Elecrow ESP32 P4-Advance HMI 
 
 ![Illustrative preview of the Hector interface](web/assets/panel-preview.svg)
 
-> **Hardware warning:** version 0.4.0 targets PCB V1.1 and pre-3.0 ESP32-P4 silicon only. Do not install it on the newer V2.0 board. Read [hardware and USB installation notes](docs/HARDWARE.md) before the first flash.
+> **Hardware warning:** version 0.4.1 targets PCB V1.1 and pre-3.0 ESP32-P4 silicon only. Do not install it on the newer V2.0 board. Read [hardware and USB installation notes](docs/HARDWARE.md) before the first flash.
 
 ## Highlights
 
 - **Natural local assistant:** Hector identifies himself as a local virtual assistant and returns only the final answer. Internal model reasoning, `<think>` blocks and common planning text are filtered before display or speech.
 - **Jarvis-like personality:** calm, loyal, practical and concise, with occasional dry humor. Hector is not flirtatious and does not use sexual jokes.
 - **Spoken replies:** LocalAI TTS is played through the panel speakers. Long answers are split into natural chunks. The firmware supports `/v1/audio/speech` and a guarded `/tts` route fallback.
-- **Voice and touch:** use the Talk button or enable the configurable wake phrase, default `Hey Hector`. Wake listening is disabled during music playback and in Settings.
+- **Voice and touch:** use the Talk button or enable the configurable wake phrase, default `Hey Hector`. Wake listening is disabled during music playback and in Settings. Pressing Talk during music pauses the track; after the interaction Hector offers a Yes/No resume confirmation.
 - **Camera vision:** ask “What do you see?” to capture one image and send it to the configured local vision model.
 - **Device control:** voice commands can change speaker volume, display brightness, camera brightness, contrast, saturation, mirror and vertical flip.
-- **Hardware diagnostics:** Settings includes Speaker tones, Mic + playback, Camera preview and Hector voice tests.
-- **Music:** choose QNAP/network music or microSD, browse songs and M3U/M3U8 playlists, select several NAS folders as a Quick Mix, shuffle playback, and use large playback controls with volume buttons.
+- **Hardware diagnostics:** Settings includes Speaker tones, Mic + playback, Camera preview and Hector voice tests, plus microSD status, camera-photo saving and picture browsing.
+- **Music:** choose QNAP/network music or microSD, play MP3 and PCM16 WAV files from nested `/music` folders, browse songs and QNAP M3U/M3U8 playlists, select several NAS folders as a Quick Mix, shuffle playback, and use large playback controls with volume buttons.
 - **Weather without credentials:** current weather and a 24-hour forecast use Open-Meteo without API keys, logins or tokens. An optional local station can be read anonymously from `/api/status`.
 - **Setup access point:** when Wi-Fi is missing or fails, Hector can start `Hector-Setup-XXXX` for configuration from a phone or laptop.
 - **Modern local UI:** RGB888 output, animated assistant orb, animated weather artwork, music visualizer, dashboard cards and an integrated display test.
@@ -60,8 +60,12 @@ Example commands:
 | What do you see? | Capture one image for the vision model |
 | Play music | Ask for a song or artist and request confirmation |
 | Play playlist evening | Find a matching M3U/M3U8 playlist |
-| Play SD jazz | Find a matching WAV file on microSD |
+| Play SD jazz | Find a matching MP3 or WAV file in `/music` and its subfolders |
 | Shuffle on | Randomize the current or next queue |
+| Show microSD status | Display card presence, capacity, free space and media counts |
+| Save a photo | Capture one camera JPEG into `/photos` |
+| Show pictures | List JPEG file names from `/pictures` and `/photos` |
+| Show picture sunset | Display the uniquely matching JPEG from microSD, or fall back to the companion |
 | Show weather | Display current weather and the 24-hour forecast |
 | What time is it? | Display and announce synchronized local time |
 | Set a timer for 5 minutes | Start a local visual timer |
@@ -84,7 +88,22 @@ The companion accesses the SMB share read-only. Credentials are stored locally i
 
 ### microSD
 
-Use a FAT32 card with PCM16 WAV files under `/music`. Supported source rates are 8 to 48 kHz, mono or stereo. Network formats such as MP3, FLAC, AAC, M4A, OGG, OPUS and WMA are decoded by the companion through FFmpeg.
+Use **FAT32**, not NTFS. The firmware does not format cards automatically. A single primary FAT32 partition with 16 KiB or 32 KiB allocation units is the safest choice. Insert or remove the card only while the panel is powered off.
+
+On first successful mount Hector creates:
+
+```text
+/music       MP3 and PCM16 WAV files; subfolders are supported
+/pictures    JPEG images copied by the user
+/photos      JPEG captures saved by the camera
+/playlists   reserved for future on-card playlist editing
+```
+
+Direct playback supports MP3 and PCM16 WAV. WAV may be mono or stereo at 8 to 48 kHz; the firmware converts it to the panel's 16 kHz mono output path. Up to 32 matching tracks are shown at once. Folder names are included in search, so a command such as `Play SD jazz` can select files placed in `/music/Jazz`.
+
+Settings shows whether the card is mounted, total and free space, and the number of music and JPEG files. **Save camera photo** writes a timestamped JPEG to `/photos`. **Browse pictures** lists file names from `/pictures` and `/photos`; say `Show picture NAME` to display a unique match. The embedded gallery currently decodes JPEG only and lists names rather than generating thumbnail grids.
+
+Network formats such as FLAC, AAC, M4A, OGG, OPUS and WMA remain available through the companion and FFmpeg. Named M3U/M3U8 playlists are currently read from the network/QNAP library, not from the microSD `/playlists` folder.
 
 ## Weather
 
@@ -144,14 +163,14 @@ Use the exact IDs returned by your own `/v1/models`. See [LocalAI setup](docs/LO
                             +-- M3U/M3U8 playlists
                             +-- pictures / dashboard / time
 
-       microSD WAV works without LocalAI or the companion
+       microSD MP3/WAV and JPEG gallery work without LocalAI or the companion
 ```
 
 ## Safety and privacy
 
 - AI inference, speech and vision remain on the configured local LocalAI server.
 - Camera capture is on demand. The firmware does not provide a continuous camera stream.
-- Wake listening is opt-in and disabled during music and Settings.
+- Wake listening is opt-in and disabled during music and Settings. Pressing Talk pauses music and a silent or completed interaction can offer a Yes/No resume prompt.
 - Local service addresses must use private IPv4 ranges.
 - Setup AP should be disabled after configuration.
 - Settings are stored in NVS and are not encrypted by this project.

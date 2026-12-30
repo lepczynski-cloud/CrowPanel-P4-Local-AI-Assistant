@@ -29,7 +29,9 @@ static QueueHandle_t jobs;
 static SemaphoreHandle_t state_mutex,config_mutex;
 static char current_state[64]="BOOT",current_text[ANSWER_MAX]="Initializing Hector.";
 static bool busy=false,wifi_initialized=false;
-static atomic_bool connected,wake_suspended,pending,setup_ap_on;
+static atomic_bool connected,wake_suspended,setup_ap_on;
+typedef enum { CONFIRM_NONE=0, CONFIRM_PLAY_FIRST, CONFIRM_RESUME_MUSIC } confirm_action_t;
+static atomic_int pending_action;
 static esp_netif_t *wifi_sta_netif,*wifi_ap_netif;
 static httpd_handle_t setup_httpd;
 static char setup_ap_ssid[33]="Hector-Setup";
@@ -44,7 +46,7 @@ static const char*greetings_pl[]={"Hector gotowy. W czym moge pomoc?","Wszystkie
 void report(const char*s,const char*t,bool b){xSemaphoreTake(state_mutex,portMAX_DELAY);snprintf(current_state,sizeof current_state,"%s",s);if(t)snprintf(current_text,sizeof current_text,"%s",t);busy=b;xSemaphoreGive(state_mutex);}
 void state_read(char*s,char*t,bool*b){xSemaphoreTake(state_mutex,portMAX_DELAY);strcpy(s,current_state);strcpy(t,current_text);*b=busy;xSemaphoreGive(state_mutex);}
 void wake_suspend(bool s){atomic_store(&wake_suspended,s);}
-bool confirmation_pending(void){return atomic_load(&pending);}
+bool confirmation_pending(void){return atomic_load(&pending_action)!=CONFIRM_NONE;}
 // Only canonical dotted-decimal IPv4 in the three RFC1918 ranges.
 // Independent of the socket headers and lwIP compatibility macros.
 bool local_ip(const char *s)
@@ -368,8 +370,43 @@ static void reply(const settings_t*s,const char*text,bool speak)
     report(state,text,false);
 }
 static void greet(const settings_t*s){unsigned x=esp_random()%3;if(x==last_greeting)x=(x+1)%3;last_greeting=x;reply(s,s->polish?greetings_pl[x]:greetings[x],true);}
-static void cancel_confirmation(void){atomic_store(&pending,false);confirmation_deadline=0;}
-static bool confirm(const settings_t*s,bool yes,char*out,size_t cap){if(!confirmation_pending()||esp_timer_get_time()>confirmation_deadline){cancel_confirmation();snprintf(out,cap,"No pending action.");return false;}cancel_confirmation();if(!yes){snprintf(out,cap,"Cancelled. Nothing was started.");return true;}bool ok=media_select(s,0);snprintf(out,cap,ok?"Starting music.":"Unable to start music. Check the selected source.");return ok;}
+static void cancel_confirmation(void){atomic_store(&pending_action,CONFIRM_NONE);confirmation_deadline=0;}
+static void set_confirmation(confirm_action_t action)
+{
+    atomic_store(&pending_action, action);
+    confirmation_deadline = esp_timer_get_time() + 60 * 1000000LL;
+}
+static bool confirm(const settings_t*s,bool yes,char*out,size_t cap)
+{
+    const confirm_action_t action=(confirm_action_t)atomic_load(&pending_action);
+    if(action==CONFIRM_NONE||esp_timer_get_time()>confirmation_deadline){
+        cancel_confirmation();
+        snprintf(out,cap,"No pending action.");
+        return false;
+    }
+    cancel_confirmation();
+    if(!yes){
+        snprintf(out,cap,action==CONFIRM_RESUME_MUSIC?"Music will remain paused.":"Cancelled. Nothing was started.");
+        return true;
+    }
+    const bool ok=action==CONFIRM_RESUME_MUSIC?media_resume(s):media_select(s,0);
+    snprintf(out,cap,ok?(action==CONFIRM_RESUME_MUSIC?"Resuming music.":"Starting music."):
+                     (action==CONFIRM_RESUME_MUSIC?"Music could not be resumed.":"Unable to start music. Check the selected source."));
+    return ok;
+}
+static void reply_with_resume(const settings_t *s,const char *text,bool speak)
+{
+    char combined[ANSWER_MAX];
+    set_confirmation(CONFIRM_RESUME_MUSIC);
+    if(text&&*text)snprintf(combined,sizeof combined,"%s\n\nResume music? Choose Yes or No.",text);
+    else snprintf(combined,sizeof combined,"Resume music? Choose Yes or No.");
+    reply(s,combined,speak);
+}
+static bool command_controls_playback(command_kind_t kind)
+{
+    return kind==CMD_PLAY||kind==CMD_PLAYLIST||kind==CMD_SD||kind==CMD_PAUSE||
+           kind==CMD_RESUME||kind==CMD_NEXT||kind==CMD_PREVIOUS||kind==CMD_YES||kind==CMD_NO;
+}
 static bool ensure_network(const settings_t*s){return wifi_ready()||wifi_start(s);}
 static bool prepare_music(const settings_t*s,library_kind_t k,const char*q,char*out,size_t cap)
 {
@@ -381,7 +418,7 @@ static bool prepare_music(const settings_t*s,library_kind_t k,const char*q,char*
     waiting_for_selection=false;
     if(!media_load(s,k,q,0)){snprintf(out,cap,"Music source unavailable. Check microSD or the local companion and QNAP settings.");return false;}
     char first[96];if(!media_first(first,sizeof first)){snprintf(out,cap,"No matching music. Try another title.");return false;}
-    atomic_store(&pending,true);confirmation_deadline=esp_timer_get_time()+60*1000000LL;
+    set_confirmation(CONFIRM_PLAY_FIRST);
     snprintf(out,cap,"Play %s? Choose Yes or No, or select a different item in the music library.",first);return true;
 }
 static bool list_has_folder(const char *list,const char *folder)
@@ -424,7 +461,17 @@ static bool command(const settings_t*s,const command_t*c,char*out,size_t cap,boo
  case CMD_CLOCK:{visual_clear();char clock[20];if(wifi_ready()&&!companion_clock(s))weather_time_sync();clock_text(clock,sizeof clock);if(!strcmp(clock,"--:--")){snprintf(out,cap,"Clock not synchronized. Check Internet time or configure the local companion.");break;}visual_clock();snprintf(out,cap,"It is %s.",clock);break;}
  case CMD_WEATHER:weather_show(s,out,cap);break;
  case CMD_DASHBOARD:visual_clear();companion_dashboard(s,out,cap);break;
- case CMD_PICTURE:visual_clear();if(c->argument[0])companion_picture(s,c->argument,out,cap);else snprintf(out,cap,"Which picture? Say show picture followed by its name.");break;
+ case CMD_SD_STATUS:visual_clear();storage_status_cards(out,cap);break;
+ case CMD_SD_PICTURES:visual_clear();storage_list_pictures(c->argument,out,cap);break;
+ case CMD_SAVE_PHOTO:storage_save_camera_photo(out,cap);break;
+ case CMD_PICTURE:
+   visual_clear();
+   if(c->argument[0]){
+     if(!storage_show_picture(c->argument,out,cap))companion_picture(s,c->argument,out,cap);
+   }else if(!storage_list_pictures(NULL,out,cap)){
+     snprintf(out,cap,"Which picture? Say show picture followed by its file name.");
+   }
+   break;
  case CMD_VISION:*vision=true;return true;
  case CMD_PLAY:{library_kind_t source=s->music_network_default?LIB_TRACKS:LIB_SD;prepare_music(s,source,c->argument,out,cap);break;}
  case CMD_PLAYLIST:prepare_music(s,LIB_PLAYLISTS,c->argument,out,cap);break;
@@ -449,12 +496,16 @@ static bool command(const settings_t*s,const command_t*c,char*out,size_t cap,boo
 static void handle(job_t*j,char*answer)
 {
  settings_t*s=&j->cfg;char question[ASK_MAX];snprintf(question,sizeof question,"%s",j->prompt);answer[0]=0;bool vision=j->kind==JOB_VISION;
+ const bool interrupted_music=(j->kind==JOB_VOICE||vision)&&media_active();
  if(j->kind==JOB_VOICE||vision||j->kind==JOB_CONNECT||j->kind==JOB_TEST_SPEAKER||j->kind==JOB_TEST_MIC||j->kind==JOB_TEST_VOICE){if(!media_pause()){report("ERROR","Audio is still stopping. Please try again.",false);return;}}
  if(j->kind==JOB_SETUP_AP){char info[180];if(setup_ap_active())setup_ap_stop();else setup_ap_start();setup_ap_describe(info,sizeof info);report(setup_ap_active()?"SETUP AP":"READY",info,false);return;}
  if(j->kind==JOB_TEST_SPEAKER){report("AUDIO TEST","Playing three test tones.",true);board_volume(s->volume);board_speaker_test(answer,ANSWER_MAX);reply(s,answer,false);return;}
  if(j->kind==JOB_TEST_MIC){report("MIC TEST","Speak for two seconds. Hector will play the recording back.",true);board_microphone_test(answer,ANSWER_MAX,true);reply(s,answer,false);return;}
  if(j->kind==JOB_TEST_CAMERA){report("CAMERA TEST","Capturing a live SC2336 frame.",true);uint8_t *frame=heap_caps_malloc(PIC_BYTES,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);if(!frame){reply(s,"Not enough memory for the camera preview.",false);return;}bool ok=board_camera_test(frame,PIC_BYTES,answer,ANSWER_MAX);if(ok)visual_picture("Camera preview",frame);free(frame);reply(s,answer,false);return;}
  if(j->kind==JOB_TEST_VOICE){if(!s->host[0]||!ensure_network(s)){reply(s,"Configure LocalAI and Wi-Fi before testing Hector's voice.",false);return;}const char *phrase=s->polish?"Hector gotowy. System glosowy dziala prawidlowo.":"Hector online. Voice system operational.";report("VOICE TEST",phrase,true);if(ai_speak(s,phrase))reply(s,"Voice test completed.",false);else{snprintf(answer,ANSWER_MAX,"Voice test failed: %.180s",ai_last_error());reply(s,answer,false);}return;}
+ if(j->kind==JOB_SD_STATUS){visual_clear();storage_status_cards(answer,ANSWER_MAX);reply(s,answer,false);return;}
+ if(j->kind==JOB_SD_PICTURES){visual_clear();storage_list_pictures(j->prompt,answer,ANSWER_MAX);reply(s,answer,false);return;}
+ if(j->kind==JOB_SAVE_PHOTO){storage_save_camera_photo(answer,ANSWER_MAX);reply(s,answer,false);return;}
  if(j->kind==JOB_SHUFFLE){bool enabled=j->prompt[0]?atoi(j->prompt)!=0:!media_shuffle_enabled();settings_t next=*s;next.music_shuffle=enabled;if(settings_save(&next)){media_set_shuffle(enabled);snprintf(answer,ANSWER_MAX,"Shuffle %s.",enabled?"enabled":"disabled");}else snprintf(answer,ANSWER_MAX,"Shuffle setting could not be saved.");reply(&next,answer,false);return;}
  if(j->kind==JOB_CONNECT){cancel_confirmation();waiting_for_selection=false;report("CONNECTING","Connecting to your local network.",true);board_volume(s->volume);board_brightness(s->brightness);board_camera_configure(s->camera_brightness,s->camera_contrast,s->camera_saturation,s->camera_hflip,s->camera_vflip);media_set_shuffle(s->music_shuffle);ai_clear_history();if(wifi_start(s)){companion_clock(s);report("CONNECTING","Loading weather for your location.",true);weather_show(s,answer,ANSWER_MAX);if(s->host[0])greet(s);else reply(s,answer[0]?answer:"Wi-Fi connected. LocalAI is optional for weather.",false);}else{setup_ap_start();char info[180];setup_ap_describe(info,sizeof info);report("OFFLINE",info,false);}return;}
  if(j->kind==JOB_PAUSE){reply(s,media_pause()?"Music paused.":"Unable to stop playback.",false);return;}
@@ -468,11 +519,42 @@ static void handle(job_t*j,char*answer)
  if(!s->host[0]){report("SETUP","Configure LocalAI in Settings to use voice or vision.",false);return;}
  if(!ensure_network(s)){report("OFFLINE","No local Wi-Fi connection. Open Settings.",false);return;}
  if(j->kind==JOB_HEALTH){report("CHECKING","Checking LocalAI chat, vision, speech and transcription models.",true);bool ok=ai_health(s,answer,ANSWER_MAX);report(ok?"READY":"ERROR",answer,false);return;}
- if(j->kind==JOB_VOICE){visual_clear();report("LISTENING","Speak now. Microphone active for five seconds.",true);size_t n=0;uint8_t*w=board_record(&n);if(!w){report("ERROR","Microphone unavailable.",false);return;}report("TRANSCRIBING","Recognizing speech on your local server.",true);bool ok=ai_transcribe(s,w,n,question,sizeof question);free(w);if(!ok||!question[0]){snprintf(answer,ANSWER_MAX,"No transcription: %.180s",ai_last_error());report("ERROR",answer,false);return;}}
- if(!vision&&question[0]){command_t c=parse_command(question);if(confirmation_pending()&&c.kind!=CMD_YES&&c.kind!=CMD_NO)cancel_confirmation();if(waiting_for_selection&&c.kind==CMD_NONE){prepare_music(s,requested_kind,question,answer,ANSWER_MAX);reply(s,answer,true);return;}waiting_for_selection=false;if(command(s,&c,answer,ANSWER_MAX,&vision)&&!vision){settings_t updated=config_copy();reply(&updated,answer,true);return;}}
- uint8_t*image=NULL;size_t image_len=0;if(vision){report("CAMERA ACTIVE","Capturing one frame. No continuous stream.",true);image=board_snapshot(&image_len);if(!image){report("ERROR","Camera capture failed. Run Camera test in Settings.",false);return;}if(!question[0])snprintf(question,sizeof question,"%s",s->polish?"Co widzisz? Opisz przedmioty i najwazniejsze szczegoly.":"What do you see? Describe the visible objects and important details.");}
- if(!question[0]){free(image);reply(s,"No question recognized.",false);return;}
- report("THINKING",question,true);visual_clear();bool ok=ai_chat(s,question,image,image_len,answer,ANSWER_MAX);free(image);if(!ok){report("ERROR",answer[0]?answer:"Local model request failed.",false);return;}reply(s,answer,true);
+ if(j->kind==JOB_VOICE){
+   visual_clear();report("LISTENING","Speak now. Microphone active for five seconds.",true);
+   size_t n=0;uint8_t*w=board_record(&n);
+   if(!w){if(interrupted_music)reply_with_resume(s,"Microphone unavailable.",false);else report("ERROR","Microphone unavailable.",false);return;}
+   report("TRANSCRIBING","Recognizing speech on your local server.",true);
+   bool ok=ai_transcribe(s,w,n,question,sizeof question);free(w);
+   if(!ok||!question[0]){
+     if(interrupted_music)reply_with_resume(s,ok?"I didn't catch that.":"I couldn't transcribe that.",true);
+     else{snprintf(answer,ANSWER_MAX,"No transcription: %.180s",ai_last_error());report("ERROR",answer,false);}
+     return;
+   }
+ }
+ if(!vision&&question[0]){
+   command_t c=parse_command(question);
+   if(confirmation_pending()&&c.kind!=CMD_YES&&c.kind!=CMD_NO)cancel_confirmation();
+   if(waiting_for_selection&&c.kind==CMD_NONE){prepare_music(s,requested_kind,question,answer,ANSWER_MAX);reply(s,answer,true);return;}
+   waiting_for_selection=false;
+   if(command(s,&c,answer,ANSWER_MAX,&vision)&&!vision){
+     settings_t updated=config_copy();
+     if(interrupted_music&&!command_controls_playback(c.kind))reply_with_resume(&updated,answer,true);
+     else reply(&updated,answer,true);
+     return;
+   }
+ }
+ uint8_t*image=NULL;size_t image_len=0;
+ if(vision){
+   report("CAMERA ACTIVE","Capturing one frame. No continuous stream.",true);
+   image=board_snapshot(&image_len);
+   if(!image){if(interrupted_music)reply_with_resume(s,"Camera capture failed. Run Camera test in Settings.",false);else report("ERROR","Camera capture failed. Run Camera test in Settings.",false);return;}
+   if(!question[0])snprintf(question,sizeof question,"%s",s->polish?"Co widzisz? Opisz przedmioty i najwazniejsze szczegoly.":"What do you see? Describe the visible objects and important details.");
+ }
+ if(!question[0]){free(image);if(interrupted_music)reply_with_resume(s,"No question recognized.",false);else reply(s,"No question recognized.",false);return;}
+ report("THINKING",question,true);visual_clear();
+ bool ok=ai_chat(s,question,image,image_len,answer,ANSWER_MAX);free(image);
+ if(!ok){if(interrupted_music)reply_with_resume(s,answer[0]?answer:"Local model request failed.",false);else report("ERROR",answer[0]?answer:"Local model request failed.",false);return;}
+ if(interrupted_music)reply_with_resume(s,answer,true);else reply(s,answer,true);
 }
 static bool queued(void){return uxQueueMessagesWaiting(jobs)>0;}
 static void worker(void*a){(void)a;job_t j;char*answer=malloc(ANSWER_MAX);if(!answer){report("ERROR","Insufficient memory.",false);vTaskDelete(NULL);return;}int64_t last_wake=0,last_sync=0;for(;;){if(xQueueReceive(jobs,&j,pdMS_TO_TICKS(150))==pdTRUE){handle(&j,answer);continue;}

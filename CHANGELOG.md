@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.1
+
+- Fix the RGB888 build validation for LVGL 9.2.2 by checking its real Kconfig symbols (`CONFIG_LV_COLOR_DEPTH_24` and derived depth 24) instead of the unavailable `CONFIG_LV_COLOR_FORMAT_RGB888` symbol.
+- Add direct microSD MP3 decoding with the official Espressif audio codec component pinned to 2.5.0 for pre-v3 ESP32-P4 silicon; keep PCM16 WAV playback and nested music folders.
+- Add a shared FAT32 storage service, automatic `/music`, `/pictures`, `/photos` and `/playlists` folders, card capacity/free-space reporting and media counts.
+- Add camera JPEG saving to `/photos`, JPEG browsing by file name and on-panel JPEG display from `/pictures` or `/photos`.
+- Add explicit microSD status, picture-list and save-photo voice commands and Settings buttons.
+- Pause music when Talk or vision is pressed, keep wake-phrase listening disabled during playback, and offer a Yes/No resume confirmation after silence or a completed interaction.
+- Add UTF-8 long-file-name settings for FATFS and retain the proven V1.1 boot, display, Hosted Wi-Fi and RGB888 configuration.
+
 ## 0.4.0
 
 - Restore the practical camera-assistant conversation flow with a dedicated Hector system prompt, local identity/greeting responses, bounded retry, reasoning-field detection and filtering of leaked `<think>`/analysis text before display or speech.

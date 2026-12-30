@@ -37,7 +37,7 @@ static bool ui_memory_available(const char *stage)
 
 // A persistent music dock sits below the assistant and context cards.
 static lv_obj_t *screen,*home,*setup,*keyboard,*fields,*status,*result,*ring,*core,*context,*chatbox,*visualbox,*musicbox,*musiclist,*context_title,*clock_label,*timer_label,*wake_label,*music_title,*music_status,*music_toggle_label,*list_info,*yesbtn,*nobtn,*talkbtn,*visionbtn,*music_toggle,*connect_button,*volume_slider,*brightness_slider,*speak_switch,*lang_switch,*wake_switch,*form_info,*ap_status_label,*canvas,*bigclock,*bars[10];
-static lv_obj_t *music_now_title,*music_now_meta,*music_shuffle_label,*volume_value_label;
+static lv_obj_t *music_now_title,*music_now_meta,*music_shuffle_label,*volume_value_label,*sd_status_label;
 static lv_obj_t *camera_brightness_slider,*camera_contrast_slider,*camera_saturation_slider,*camera_hflip_switch,*camera_vflip_switch;
 static lv_obj_t *network_source_switch,*shuffle_switch,*nas_host_input,*nas_share_input,*nas_user_input,*nas_password_input,*nas_folders_input;
 static lv_obj_t *boot_status,*boot_track,*boot_scan;
@@ -207,7 +207,18 @@ static void show_settings(lv_event_t*e)
     lv_textarea_set_text(nas_user_input,cfg.nas_user);
     lv_textarea_set_text(nas_password_input,cfg.nas_password);
     lv_textarea_set_text(nas_folders_input,cfg.nas_folders);
-    lv_label_set_text(form_info,"Weather needs only Wi-Fi and a location. Hardware tests and QNAP settings are below.");
+    lv_label_set_text(form_info,"Weather needs only Wi-Fi and a location. Hardware, microSD and QNAP settings are below.");
+    storage_refresh();
+    storage_status_t sd={0};storage_status(&sd);
+    if(sd_status_label){
+        char sd_text[180];
+        if(sd.mounted){
+            unsigned long long free_mb=(unsigned long long)(sd.free_bytes/(1024ULL*1024ULL));
+            unsigned long long total_mb=(unsigned long long)(sd.total_bytes/(1024ULL*1024ULL));
+            snprintf(sd_text,sizeof sd_text,"Card ready: %llu MB free of %llu MB | %u MP3/WAV | %u JPEG",free_mb,total_mb,sd.music_count,sd.picture_count);
+        }else snprintf(sd_text,sizeof sd_text,"No card detected. Use FAT32 with /music, /pictures and /photos folders.");
+        lv_label_set_text(sd_status_label,sd_text);
+    }
     char ap[180];
     setup_ap_describe(ap,sizeof ap);
     lv_label_set_text(ap_status_label,ap);
@@ -400,7 +411,7 @@ static void render_visual(const visual_t*v){bool preserve_music=music_open&&last
 static void render_library(const media_view_t*m)
 {
     lv_obj_clean(musiclist);char info[128];
-    const char *source=m->kind==LIB_SD?(m->sd_ready?"microSD WAV":"No microSD"):m->kind==LIB_PLAYLISTS?"QNAP playlists":m->kind==LIB_NAS_FOLDERS?"QNAP folders":"Network music";
+    const char *source=m->kind==LIB_SD?(m->sd_ready?"microSD MP3/WAV":"No microSD"):m->kind==LIB_PLAYLISTS?"QNAP playlists":m->kind==LIB_NAS_FOLDERS?"QNAP folders":"Network music";
     snprintf(info,sizeof info,"%s  |  %u-%u of %u",source,m->count?m->offset+1:0,m->offset+m->count,m->total);lv_label_set_text(list_info,info);
     if(!m->count){label(musiclist,m->kind==LIB_NAS_FOLDERS?"No folders. Check QNAP address, share, login and companion.":"No items. Choose a source or check Settings.",8,8,&lv_font_montserrat_14,muted);return;}
     for(unsigned i=0;i<m->count;i++){
@@ -425,7 +436,12 @@ static void timer_cb(lv_timer_t*t)
     if(media.active&&!was_active&&!pending&&!setup_open){music_open=true;display_context();}
     was_active=media.active;
     const char *track=media.title[0]?media.title:"No track selected";update_label(music_title,track);update_label(music_now_title,track);
-    char stat[180];if(media.error[0])snprintf(stat,sizeof stat,"%s",media.error);else snprintf(stat,sizeof stat,"%s  |  %02u:%02u%s%s",media.active?"PLAYING":media.paused?"PAUSED":"STOPPED",media.position/60,media.position%60,media.sd_ready?"  |  SD ready":"",media.shuffle?"  |  SHUFFLE":"");
+    char stat[180];
+    if(media.error[0])snprintf(stat,sizeof stat,"%s",media.error);
+    else if(media.sd_ready){
+        const unsigned long long free_mb=(unsigned long long)(media.sd_free_bytes/(1024ULL*1024ULL));
+        snprintf(stat,sizeof stat,"%s  |  %02u:%02u  |  SD %llu MB free%s",media.active?"PLAYING":media.paused?"PAUSED":"STOPPED",media.position/60,media.position%60,free_mb,media.shuffle?"  |  SHUFFLE":"");
+    }else snprintf(stat,sizeof stat,"%s  |  %02u:%02u%s",media.active?"PLAYING":media.paused?"PAUSED":"STOPPED",media.position/60,media.position%60,media.shuffle?"  |  SHUFFLE":"");
     update_label(music_status,stat);update_label(music_now_meta,stat);update_label(lv_obj_get_child(music_toggle,0),media.active?"Pause":"Play");update_label(music_shuffle_label,media.shuffle?"Shuffle on":"Shuffle off");
     motion_busy=is_busy_now;motion_playing=media.active;motion_level=media.level>100?100:media.level;
     settings_t cfg;settings_get(&cfg);char value[48];snprintf(value,sizeof value,"Vol %d%%",cfg.volume);update_label(volume_value_label,value);
@@ -579,16 +595,23 @@ static bool create_settings_ui(void)
     button(fields,"Camera preview",456,1167,214,48,settings_job,(void*)JOB_TEST_CAMERA);
     button(fields,"Hector voice",680,1167,220,48,settings_job,(void*)JOB_TEST_VOICE);
 
-    label(fields,"QNAP / NETWORK MUSIC",8,1242,&lv_font_montserrat_20,accent);
-    nas_host_input=field(fields,"QNAP private IPv4",8,1278,15,false);
-    nas_share_input=field(fields,"Shared folder name",480,1278,63,false);
-    nas_user_input=field(fields,"QNAP user",8,1354,63,false);
-    nas_password_input=field(fields,"QNAP password",480,1354,64,true);
-    nas_folders_input=field(fields,"Selected music folders (semicolon separated)",8,1430,255,false);
-    label(fields,"Use network music by default",480,1458,&lv_font_montserrat_20,ink);network_source_switch=lv_switch_create(fields);lv_obj_set_pos(network_source_switch,790,1456);
-    label(fields,"Shuffle by default",480,1504,&lv_font_montserrat_20,ink);shuffle_switch=lv_switch_create(fields);lv_obj_set_pos(shuffle_switch,720,1502);
-    button(fields,"Discover / select QNAP folders",8,1510,420,48,discover_qnap,NULL);
-    label(fields,"For network playback the local Hector companion must be running. Credentials stay on your LAN.",8,1572,&lv_font_montserrat_14,muted);
+    label(fields,"MICROSD",8,1242,&lv_font_montserrat_20,accent);
+    sd_status_label=label(fields,"Checking card...",8,1278,&lv_font_montserrat_14,muted);lv_obj_set_width(sd_status_label,892);
+    button(fields,"Card status",8,1312,214,48,settings_job,(void*)JOB_SD_STATUS);
+    button(fields,"Save camera photo",232,1312,214,48,settings_job,(void*)JOB_SAVE_PHOTO);
+    button(fields,"Browse pictures",456,1312,214,48,settings_job,(void*)JOB_SD_PICTURES);
+    label(fields,"FAT32 folders: /music (MP3/WAV), /pictures (JPEG), /photos (camera captures).",8,1371,&lv_font_montserrat_14,muted);
+
+    label(fields,"QNAP / NETWORK MUSIC",8,1420,&lv_font_montserrat_20,accent);
+    nas_host_input=field(fields,"QNAP private IPv4",8,1456,15,false);
+    nas_share_input=field(fields,"Shared folder name",480,1456,63,false);
+    nas_user_input=field(fields,"QNAP user",8,1532,63,false);
+    nas_password_input=field(fields,"QNAP password",480,1532,64,true);
+    nas_folders_input=field(fields,"Selected music folders (semicolon separated)",8,1608,255,false);
+    label(fields,"Use network music by default",480,1636,&lv_font_montserrat_20,ink);network_source_switch=lv_switch_create(fields);lv_obj_set_pos(network_source_switch,790,1634);
+    label(fields,"Shuffle by default",480,1682,&lv_font_montserrat_20,ink);shuffle_switch=lv_switch_create(fields);lv_obj_set_pos(shuffle_switch,720,1680);
+    button(fields,"Discover / select QNAP folders",8,1688,420,48,discover_qnap,NULL);
+    label(fields,"For network playback the local Hector companion must be running. Credentials stay on your LAN.",8,1750,&lv_font_montserrat_14,muted);
 
     button(setup,"Back",24,530,160,50,show_home,NULL);
     button(setup,"Display check",198,530,190,50,open_display_test,NULL);

@@ -61,11 +61,15 @@ Jazz/02 - Track.flac
 
 Network playback supports MP3, FLAC, WAV, OGG/Opus, M4A, AAC and WMA when FFmpeg can decode them. The companion converts audio on demand to signed 16-bit mono PCM at 16 kHz for the panel. This favors reliable embedded playback over hi-fi stereo. The queue holds up to 32 tracks. Shuffle keeps the selected first track and randomizes the remaining queue.
 
-While music is playing, wake-phrase listening is suspended. Pressing Talk pauses playback. The large player provides previous, play/pause, next, shuffle, volume down and volume up controls.
+While music is playing, wake-phrase listening is suspended. Pressing Talk pauses playback. After silence or a completed non-music interaction, Hector shows a Yes/No confirmation asking whether playback should resume. The large player provides previous, play/pause, next, shuffle, volume down and volume up controls.
 
 ## 4. microSD
 
-The microSD source is independent of the companion and LocalAI. Use a FAT32 card and place PCM16 WAV files under `/music`. Supported source rates are 8 to 48 kHz, mono or stereo. Files are resampled and mixed to the 16 kHz output path. Up to 32 matching WAV files are listed. MP3 on microSD, SD playlists and album artwork are not implemented in this release. Power down before removing the card.
+The microSD source is independent of the companion and LocalAI. Use FAT32, not NTFS, and power down before inserting or removing the card. Hector creates `/music`, `/pictures`, `/photos` and `/playlists`.
+
+Place MP3 or PCM16 WAV files anywhere under `/music`; nested folders are included in browsing and voice search. WAV may be mono or stereo at 8 to 48 kHz. MP3 is decoded on the ESP32-P4 with the official Espressif audio codec 2.5.0 and both formats are resampled/mixed to the panel's 16 kHz mono output path. Up to 32 matching tracks are listed at once.
+
+Place JPEG images under `/pictures`. Camera captures are saved as timestamped JPEG files under `/photos`. The panel reports total/free space and media counts, lists matching JPEG file names and can display a uniquely matching image. The embedded gallery currently supports JPEG only; thumbnail grids and on-card M3U/M3U8 parsing are not implemented. The `/playlists` folder is reserved for that future feature.
 
 ## 5. Pictures and dashboard
 
