@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.7
+
+- Addressed a pre-app_main ESP-Hosted SDIO mempool allocation crash on P4 silicon v1.3.
+- Pinned ESP-Hosted 2.13.1; disabled preallocated transport pools and RX double buffering, preferred DMA-capable PSRAM, and reduced SDIO queues to eight.
+- Corrected the Hosted 2.x Kconfig names and verified resolved V1.1 SDIO pins during the release build.
+- Set the FreeRTOS tick to 1000 Hz and protected more internal memory for DMA and task stacks.
+- Added heap diagnostics before display startup and before the assistant worker.
+
 ## 0.2.6
 
 - Reworked the V1.1 display boot sequence so the panel and backlight start before touch, audio, microSD or network initialization.

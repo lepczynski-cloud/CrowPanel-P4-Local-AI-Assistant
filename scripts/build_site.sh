@@ -29,6 +29,41 @@ idf.py -B build set-target esp32p4
 grep -qx 'CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y' sdkconfig
 grep -qx 'CONFIG_ESP32P4_REV_MIN_FULL=0' sdkconfig
 grep -qx 'CONFIG_ESP32P4_REV_MAX_FULL=199' sdkconfig
+# Check the resolved values; Kconfig silently ignores obsolete or hidden options.
+# Never publish a V1.1 image with the generic C6 wiring or large startup pools.
+require_config() {
+  if ! grep -Fxq -- "$1" sdkconfig; then
+    printf 'Required P4 configuration missing: %s\n' "$1" >&2
+    exit 1
+  fi
+}
+for option in \
+  'CONFIG_ESP_HOSTED_ENABLED=y' \
+  'CONFIG_ESP_HOSTED_CP_TARGET_ESP32C6=y' \
+  'CONFIG_ESP_HOSTED_SDIO_HOST_INTERFACE=y' \
+  'CONFIG_ESP_HOSTED_SDIO_SLOT=1' \
+  'CONFIG_ESP_HOSTED_SDIO_BUS_WIDTH=4' \
+  'CONFIG_ESP_HOSTED_SDIO_CLOCK_FREQ_KHZ=40000' \
+  'CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH=y' \
+  'CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE=32' \
+  'CONFIG_ESP_HOSTED_SDIO_PIN_CLK=18' \
+  'CONFIG_ESP_HOSTED_SDIO_PIN_CMD=19' \
+  'CONFIG_ESP_HOSTED_SDIO_PIN_D0=17' \
+  'CONFIG_ESP_HOSTED_SDIO_PIN_D1=16' \
+  'CONFIG_ESP_HOSTED_SDIO_PIN_D2=15' \
+  'CONFIG_ESP_HOSTED_SDIO_PIN_D3=14' \
+  '# CONFIG_ESP_HOSTED_USE_MEMPOOL is not set' \
+  'CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y' \
+  'CONFIG_ESP_HOSTED_SDIO_TX_Q_SIZE=8' \
+  'CONFIG_ESP_HOSTED_SDIO_RX_Q_SIZE=8' \
+  '# CONFIG_ESP_HOSTED_SDIO_RX_DOUBLE_BUFFERING is not set' \
+  '# CONFIG_ESP_HOSTED_TRANSPORT_RESTART_ON_FAILURE is not set' \
+  'CONFIG_FREERTOS_HZ=1000' \
+  'CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=512' \
+  'CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=98304'; do
+  require_config "$option"
+done
+printf 'Validated V1.1 SDIO pin map and low-memory Hosted configuration.\n'
 idf.py -B build build
 python tools/export_web.py build web/firmware
 python tools/verify_release.py web/firmware

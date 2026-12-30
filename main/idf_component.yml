@@ -6,4 +6,4 @@ dependencies:
   lvgl/lvgl: "9.2.2"
   espressif/esp_video: "1.1.0"
   espressif/esp_wifi_remote: "1.6.5"
-  espressif/esp_hosted: "^2.0.0"
+  espressif/esp_hosted: "2.13.1"

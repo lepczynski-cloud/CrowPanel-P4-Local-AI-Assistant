@@ -19,6 +19,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_app_desc.h"
+#include "esp_heap_caps.h"
 settings_t settings;
 static QueueHandle_t jobs;
 static SemaphoreHandle_t state_mutex,config_mutex;
@@ -172,11 +173,21 @@ static void worker(void*a){(void)a;job_t j;char*answer=malloc(ANSWER_MAX);if(!an
  last_wake = now;
  size_t n=0;unsigned energy=0;uint8_t*w=board_record_seconds(&n,2,&energy);if(!w)continue;if(energy<120||queued()||media_active()||atomic_load(&wake_suspended)){free(w);continue;}char phrase[ASK_MAX]={0};bool found=ai_transcribe_wake(&s,w,n,phrase,sizeof phrase)&&wake_match(phrase,s.wake_phrase);free(w);if(found&&!queued()&&!atomic_load(&wake_suspended)&&!media_active()){if(submit(JOB_VOICE,NULL))continue;}
  }}
+static void log_boot_heap(const char *stage)
+{
+    const uint32_t dma_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+    ESP_LOGI(TAG, "%s: internal DMA free=%u largest=%u, PSRAM free=%u",
+             stage, (unsigned)heap_caps_get_free_size(dma_caps),
+             (unsigned)heap_caps_get_largest_free_block(dma_caps),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+}
+
 void app_main(void)
 {
     const esp_app_desc_t *app = esp_app_get_description();
     ESP_LOGI(TAG, "============================================================");
     ESP_LOGI(TAG, "Hector %s boot: DHE04107D PCB V1.1, ESP32-P4 pre-v3 silicon", app->version);
+    log_boot_heap("app_main reached after early Hosted initialization");
     ESP_LOGI(TAG, "Stage 1/7: initialize the display before optional peripherals");
 
     esp_err_t e = board_display_init();
@@ -256,6 +267,7 @@ void app_main(void)
         ESP_LOGI(TAG, "microSD not mounted; continuing without local SD media");
     }
 
+    log_boot_heap("peripherals initialized");
     ESP_LOGI(TAG, "Stage 7/7: start assistant worker and optional network connection");
     if (xTaskCreate(worker, "hector", 20480, NULL, 5, NULL) != pdPASS) {
         report("ERROR", "Could not create assistant worker.", false);
