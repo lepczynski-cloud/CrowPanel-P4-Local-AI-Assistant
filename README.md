@@ -6,10 +6,11 @@ A private, voice-first desktop assistant for the **Elecrow ESP32 P4-Advance HMI 
 
 ![Illustrative preview of the Hector interface](web/assets/panel-preview.svg)
 
-> **Hardware warning:** version 0.4.3 targets PCB V1.1 and pre-3.0 ESP32-P4 silicon only. Do not install it on the newer V2.0 board. Read [hardware and USB installation notes](docs/HARDWARE.md) before the first flash.
+> **Hardware warning:** version 0.4.4 targets PCB V1.1 and pre-3.0 ESP32-P4 silicon only. Do not install it on the newer V2.0 board. Read [hardware and USB installation notes](docs/HARDWARE.md) before the first flash.
 
 ## Highlights
 
+- **Safer updates from older releases:** saved settings are migrated in PSRAM instead of on the main task stack, and optional media/decoder services start only after the home screen is rendered. A retained startup marker prevents an early panic from becoming an endless splash/restart loop.
 - **Natural local assistant:** Hector identifies himself as a local virtual assistant and returns only the final answer. Internal model reasoning, `<think>` blocks and common planning text are filtered before display or speech.
 - **Jarvis-like personality:** calm, loyal, practical and concise, with occasional dry humor. Hector is not flirtatious and does not use sexual jokes.
 - **Spoken replies:** LocalAI TTS is played through the panel speakers. Long answers are split into natural chunks. The firmware supports `/v1/audio/speech` and a guarded `/tts` route fallback.

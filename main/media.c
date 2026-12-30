@@ -25,7 +25,7 @@ static track_t browse[MEDIA_MAX], queue[MEDIA_MAX];
 static unsigned count, total, offset, qcount, qindex, revision, position, level;
 static library_kind_t kind, queue_kind;
 static atomic_bool active, stop;
-static bool paused, sd_ready, shuffle_enabled, mp3_ready;
+static bool paused, sd_ready, shuffle_enabled, mp3_ready, mp3_registration_attempted;
 static char title[96], error[120];
 static settings_t player_cfg;
 
@@ -34,11 +34,33 @@ static void give(void) { if (lock) xSemaphoreGive(lock); }
 
 void media_init(void)
 {
-    lock = xSemaphoreCreateMutex();
+    if (!lock) lock = xSemaphoreCreateMutex();
+    mp3_ready = false;
+    mp3_registration_attempted = false;
+    ESP_LOGI(TAG, "Media state ready; MP3 decoder registration deferred until first MP3 playback");
+}
+
+static bool ensure_mp3_decoder(void)
+{
+    if (mp3_ready) return true;
+    if (mp3_registration_attempted) return false;
+    mp3_registration_attempted = true;
+
+    /*
+     * Registering the codec libraries can allocate internal state and call
+     * component constructors. Do it only when the user actually starts an
+     * MP3, never on the critical path between the splash and the home screen.
+     */
     const esp_audio_err_t frame_result = esp_audio_dec_register_default();
     const esp_audio_err_t simple_result = esp_audio_simple_dec_register_default();
     mp3_ready = frame_result == ESP_AUDIO_ERR_OK && simple_result == ESP_AUDIO_ERR_OK;
-    if (!mp3_ready) ESP_LOGW(TAG, "MP3 decoder registration returned frame=%d simple=%d", frame_result, simple_result);
+    if (!mp3_ready) {
+        ESP_LOGW(TAG, "MP3 decoder registration returned frame=%d simple=%d",
+                 frame_result, simple_result);
+    } else {
+        ESP_LOGI(TAG, "MP3 decoder registered on demand");
+    }
+    return mp3_ready;
 }
 
 bool media_active(void) { return atomic_load(&active); }
@@ -410,7 +432,7 @@ static bool resample_pcm(resampler_t *resampler, const uint8_t *pcm, size_t byte
 
 static bool mp3_play(const track_t *track, unsigned start, unsigned *frames)
 {
-    if (!mp3_ready) return false;
+    if (!ensure_mp3_decoder()) return false;
     FILE *file = fopen(track->path, "rb");
     if (!file) return false;
     esp_audio_simple_dec_handle_t decoder = NULL;

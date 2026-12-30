@@ -175,52 +175,188 @@ typedef struct {
     char weather_city[64], weather_country[3];
 } legacy_settings_v3_t;
 typedef struct {char ssid[33],password[65],host[16],port[6],token[128];char chat[96],vision[96],stt[96],tts[96],voice[64];bool speak,polish;int volume,brightness;} old_settings_t;
-static settings_t settings_defaults(void)
+static void settings_defaults(settings_t *s)
 {
-    settings_t s={
-        .port="8080",.chat="gemma-4-e2b-it-qat-q4_0",.vision="moondream2-20250414",
-        .stt="whisper-1",.tts="pocket-tts",.voice="alba",.speak=true,.volume=55,
-        .brightness=80,.wake_phrase="Hey Hector",.timezone="CET-1CEST,M3.5.0,M10.5.0/3",
-        .wake_enabled=false,.weather_city="Poznan",.weather_country="PL",
-        .camera_brightness=50,.camera_contrast=50,.camera_saturation=50,
-        .camera_hflip=false,.camera_vflip=false,.music_network_default=true,.music_shuffle=false
-    };
-    return s;
+    if (!s) return;
+    memset(s, 0, sizeof(*s));
+    copy_text(s->port, sizeof s->port, "8080");
+    copy_text(s->chat, sizeof s->chat, "gemma-4-e2b-it-qat-q4_0");
+    copy_text(s->vision, sizeof s->vision, "moondream2-20250414");
+    copy_text(s->stt, sizeof s->stt, "whisper-1");
+    copy_text(s->tts, sizeof s->tts, "pocket-tts");
+    copy_text(s->voice, sizeof s->voice, "alba");
+    s->speak = true;
+    s->volume = 55;
+    s->brightness = 80;
+    copy_text(s->wake_phrase, sizeof s->wake_phrase, "Hey Hector");
+    copy_text(s->timezone, sizeof s->timezone, "CET-1CEST,M3.5.0,M10.5.0/3");
+    s->wake_enabled = false;
+    copy_text(s->weather_city, sizeof s->weather_city, "Poznan");
+    copy_text(s->weather_country, sizeof s->weather_country, "PL");
+    s->camera_brightness = 50;
+    s->camera_contrast = 50;
+    s->camera_saturation = 50;
+    s->camera_hflip = false;
+    s->camera_vflip = false;
+    s->music_network_default = true;
+    s->music_shuffle = false;
 }
-static settings_t migrate_v4(const settings_v4_t *old,const settings_t *defaults)
+
+static void migrate_v4(settings_t *dst, const settings_v4_t *old)
 {
-    settings_t n=*defaults;
-#define CPY(field) copy_text(n.field,sizeof n.field,old->field)
-    CPY(ssid);CPY(password);CPY(host);CPY(port);CPY(token);CPY(chat);CPY(vision);CPY(stt);CPY(tts);CPY(voice);
-    CPY(wake_phrase);CPY(companion_host);CPY(companion_token);CPY(weather_host);CPY(timezone);CPY(weather_city);CPY(weather_country);
+    settings_defaults(dst);
+#define CPY(field) copy_text(dst->field, sizeof dst->field, old->field)
+    CPY(ssid); CPY(password); CPY(host); CPY(port); CPY(token);
+    CPY(chat); CPY(vision); CPY(stt); CPY(tts); CPY(voice);
+    CPY(wake_phrase); CPY(companion_host); CPY(companion_token);
+    CPY(weather_host); CPY(timezone); CPY(weather_city); CPY(weather_country);
 #undef CPY
-    n.speak=old->speak;n.polish=old->polish;n.volume=old->volume;n.brightness=old->brightness;n.wake_enabled=old->wake_enabled;
-    return n;
+    dst->speak = old->speak;
+    dst->polish = old->polish;
+    dst->volume = old->volume;
+    dst->brightness = old->brightness;
+    dst->wake_enabled = old->wake_enabled;
 }
-static settings_t migrate_legacy(const legacy_settings_v3_t *old,const settings_t *defaults,bool has_location)
+
+static void migrate_legacy(settings_t *dst, const legacy_settings_v3_t *old, bool has_location)
 {
-    settings_t n=*defaults;
-#define CPY(field) copy_text(n.field,sizeof n.field,old->field)
-    CPY(ssid);CPY(password);CPY(host);CPY(port);CPY(token);CPY(chat);CPY(vision);CPY(stt);CPY(tts);CPY(voice);
-    CPY(wake_phrase);CPY(companion_host);CPY(companion_token);CPY(weather_host);CPY(timezone);
+    settings_defaults(dst);
+#define CPY(field) copy_text(dst->field, sizeof dst->field, old->field)
+    CPY(ssid); CPY(password); CPY(host); CPY(port); CPY(token);
+    CPY(chat); CPY(vision); CPY(stt); CPY(tts); CPY(voice);
+    CPY(wake_phrase); CPY(companion_host); CPY(companion_token);
+    CPY(weather_host); CPY(timezone);
 #undef CPY
-    if(has_location){copy_text(n.weather_city,sizeof n.weather_city,old->weather_city);copy_text(n.weather_country,sizeof n.weather_country,old->weather_country);}
-    n.speak=old->speak;n.polish=old->polish;n.volume=old->volume;n.brightness=old->brightness;n.wake_enabled=old->wake_enabled;
-    return n;
+    if (has_location) {
+        copy_text(dst->weather_city, sizeof dst->weather_city, old->weather_city);
+        copy_text(dst->weather_country, sizeof dst->weather_country, old->weather_country);
+    }
+    dst->speak = old->speak;
+    dst->polish = old->polish;
+    dst->volume = old->volume;
+    dst->brightness = old->brightness;
+    dst->wake_enabled = old->wake_enabled;
 }
-void settings_load(void){
- settings=settings_defaults();settings_t defaults=settings;
- nvs_handle_t n;if(nvs_open("desk_ai",NVS_READONLY,&n)==ESP_OK){
-  bool loaded=false;size_t z=0;
-  settings_t current={0};z=sizeof current;
-  if(nvs_get_blob(n,"settings_v5",&current,&z)==ESP_OK&&z==sizeof current&&settings_valid(&current)){settings=current;loaded=true;}
-  if(!loaded){settings_v4_t old={0};z=sizeof old;if(nvs_get_blob(n,"settings_v4",&old,&z)==ESP_OK&&z==sizeof old){settings_t migrated=migrate_v4(&old,&defaults);if(settings_valid(&migrated)){settings=migrated;loaded=true;}}}
-  if(!loaded){legacy_settings_v3_t old={0};z=sizeof old;if(nvs_get_blob(n,"settings_v3",&old,&z)==ESP_OK&&z==sizeof old){settings_t migrated=migrate_legacy(&old,&defaults,true);if(settings_valid(&migrated)){settings=migrated;loaded=true;}}}
-  if(!loaded){legacy_settings_v3_t old={0};z=sizeof old;const size_t prefix=offsetof(legacy_settings_v3_t,weather_city);if(nvs_get_blob(n,"settings_v2",&old,&z)==ESP_OK&&z>=prefix&&z<=prefix+3){settings_t migrated=migrate_legacy(&old,&defaults,false);if(settings_valid(&migrated)){settings=migrated;loaded=true;}}}
-  if(!loaded){old_settings_t old={0};z=sizeof old;if(nvs_get_blob(n,"settings_v1",&old,&z)==ESP_OK&&z==sizeof old){settings_t migrated=defaults;memcpy(&migrated,&old,sizeof old);if(settings_valid(&migrated))settings=migrated;}}
-  nvs_close(n);
- }
- setenv("TZ",settings.timezone,1);tzset();
+
+static void persist_migrated_settings(void)
+{
+    nvs_handle_t handle;
+    if (nvs_open("desk_ai", NVS_READWRITE, &handle) != ESP_OK) return;
+    if (nvs_set_blob(handle, "settings_v5", &settings, sizeof settings) == ESP_OK) {
+        (void)nvs_commit(handle);
+    }
+    nvs_close(handle);
+}
+
+void settings_load(void)
+{
+    settings_defaults(&settings);
+
+    /*
+     * settings_t grew to more than 1.5 KiB after camera, microSD and QNAP
+     * support was added. The old implementation placed the current structure,
+     * several legacy structures and migration return values on the 8 KiB main
+     * task stack at the same time. Updating a device with an existing v4/v3
+     * NVS blob could therefore overflow the stack immediately after the boot
+     * animation. Keep all migration scratch data in PSRAM instead.
+     */
+    settings_t *candidate = heap_caps_calloc(1, sizeof(*candidate),
+                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    void *blob = heap_caps_calloc(1, sizeof(settings_t),
+                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!candidate || !blob) {
+        heap_caps_free(candidate);
+        heap_caps_free(blob);
+        ESP_LOGW(TAG, "Settings migration scratch allocation failed; using safe defaults");
+        setenv("TZ", settings.timezone, 1);
+        tzset();
+        return;
+    }
+
+    bool loaded = false;
+    bool migrated = false;
+    nvs_handle_t handle;
+    if (nvs_open("desk_ai", NVS_READONLY, &handle) == ESP_OK) {
+        size_t size = sizeof(*candidate);
+        memset(candidate, 0, sizeof(*candidate));
+        if (nvs_get_blob(handle, "settings_v5", candidate, &size) == ESP_OK &&
+            size == sizeof(*candidate) && settings_valid(candidate)) {
+            settings = *candidate;
+            loaded = true;
+            ESP_LOGI(TAG, "Loaded settings_v5 from NVS");
+        }
+
+        if (!loaded) {
+            settings_v4_t *old = (settings_v4_t *)blob;
+            memset(blob, 0, sizeof(settings_t));
+            size = sizeof(*old);
+            if (nvs_get_blob(handle, "settings_v4", old, &size) == ESP_OK && size == sizeof(*old)) {
+                migrate_v4(candidate, old);
+                if (settings_valid(candidate)) {
+                    settings = *candidate;
+                    loaded = true;
+                    migrated = true;
+                    ESP_LOGI(TAG, "Migrated settings_v4 to settings_v5");
+                }
+            }
+        }
+
+        if (!loaded) {
+            legacy_settings_v3_t *old = (legacy_settings_v3_t *)blob;
+            memset(blob, 0, sizeof(settings_t));
+            size = sizeof(*old);
+            if (nvs_get_blob(handle, "settings_v3", old, &size) == ESP_OK && size == sizeof(*old)) {
+                migrate_legacy(candidate, old, true);
+                if (settings_valid(candidate)) {
+                    settings = *candidate;
+                    loaded = true;
+                    migrated = true;
+                    ESP_LOGI(TAG, "Migrated settings_v3 to settings_v5");
+                }
+            }
+        }
+
+        if (!loaded) {
+            legacy_settings_v3_t *old = (legacy_settings_v3_t *)blob;
+            memset(blob, 0, sizeof(settings_t));
+            size = sizeof(*old);
+            const size_t prefix = offsetof(legacy_settings_v3_t, weather_city);
+            if (nvs_get_blob(handle, "settings_v2", old, &size) == ESP_OK &&
+                size >= prefix && size <= prefix + 3U) {
+                migrate_legacy(candidate, old, false);
+                if (settings_valid(candidate)) {
+                    settings = *candidate;
+                    loaded = true;
+                    migrated = true;
+                    ESP_LOGI(TAG, "Migrated settings_v2 to settings_v5");
+                }
+            }
+        }
+
+        if (!loaded) {
+            old_settings_t *old = (old_settings_t *)blob;
+            memset(blob, 0, sizeof(settings_t));
+            size = sizeof(*old);
+            if (nvs_get_blob(handle, "settings_v1", old, &size) == ESP_OK && size == sizeof(*old)) {
+                settings_defaults(candidate);
+                memcpy(candidate, old, sizeof(*old));
+                if (settings_valid(candidate)) {
+                    settings = *candidate;
+                    loaded = true;
+                    migrated = true;
+                    ESP_LOGI(TAG, "Migrated settings_v1 to settings_v5");
+                }
+            }
+        }
+        nvs_close(handle);
+    }
+
+    heap_caps_free(candidate);
+    heap_caps_free(blob);
+    if (migrated) persist_migrated_settings();
+    if (!loaded) ESP_LOGI(TAG, "No valid saved settings; using safe defaults");
+    setenv("TZ", settings.timezone, 1);
+    tzset();
 }
 bool settings_save(const settings_t*c){
  if(!settings_valid(c))return false;
@@ -667,13 +803,14 @@ static void log_boot_heap(const char *stage)
 
 // Retained across a software panic/watchdog reset, not written to flash.
 // A manual reset or power cycle retries normal boot.
-#define UI_STARTING_MAGIC UINT32_C(0x48454330)
+#define UI_STARTING_MAGIC UINT32_C(0x48454344)
 RTC_NOINIT_ATTR static volatile uint32_t ui_starting_marker;
 static bool ui_startup_recovery(esp_reset_reason_t reason, uint32_t marker)
 {
     return marker == UI_STARTING_MAGIC &&
            (reason == ESP_RST_PANIC || reason == ESP_RST_TASK_WDT ||
-            reason == ESP_RST_INT_WDT || reason == ESP_RST_WDT);
+            reason == ESP_RST_INT_WDT || reason == ESP_RST_WDT ||
+            reason == ESP_RST_SW);
 }
 
 void app_main(void)
@@ -715,12 +852,15 @@ void app_main(void)
     ESP_LOGI(TAG, "Stage 2/7: startup screen queued and backlight raised to 80 percent");
 
     if (recover_ui) {
-        ui_boot_status("Previous UI startup failed. See UART0. Reset to retry.");
-        ESP_LOGE(TAG, "UI recovery mode: skipping the full interface and optional services after a startup panic");
+        ui_boot_status("Safe mode: the previous startup failed. Press RESET once to retry.");
+        ESP_LOGE(TAG, "Startup recovery mode: keeping the splash alive instead of entering a reset loop");
         return;
     }
 
-    ui_boot_status("Loading local settings...");
+    // Arm recovery before settings migration. It remains armed until the full
+    // home screen and optional peripherals have completed startup.
+    ui_starting_marker = UI_STARTING_MAGIC;
+    ui_boot_status("Loading saved configuration safely...");
     ESP_LOGI(TAG, "Stage 3/7: initialize NVS and application resources");
     e = nvs_flash_init();
     if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -742,15 +882,13 @@ void app_main(void)
     }
 
     settings_load();
+    ESP_LOGI(TAG, "Settings loaded; main task stack high-water mark=%u bytes",
+             (unsigned)uxTaskGetStackHighWaterMark(NULL));
     board_camera_configure(settings.camera_brightness,settings.camera_contrast,settings.camera_saturation,
                            settings.camera_hflip,settings.camera_vflip);
-    visual_init();
-    media_init();
-    media_set_shuffle(settings.music_shuffle);
 
     ui_boot_status("Building the Hector interface...");
     ESP_LOGI(TAG, "Stage 4/7: create the full user interface");
-    ui_starting_marker = UI_STARTING_MAGIC;
     if (!ui_init()) {
         ui_starting_marker = 0;
         ui_boot_status("UI could not be created. See UART0.");
@@ -765,11 +903,18 @@ void app_main(void)
         ESP_LOGE(TAG, "FATAL stage 4/7: no home render-ready event within 5 seconds; optional services not started");
         return;
     }
-    // Keep the marker armed briefly while the first refresh and timers finish.
+    // Keep the marker armed while the first refresh and timers finish.
     vTaskDelay(pdMS_TO_TICKS(500));
-    ui_starting_marker = 0;
     board_brightness(settings.brightness);
     ESP_LOGI(TAG, "Stage 4/7 complete: home initialized at brightness %d", settings.brightness);
+
+    // Optional state providers are intentionally initialized only after the
+    // home screen is visible. A decoder or picture-buffer problem must not
+    // prevent the panel from reaching a usable graphical interface.
+    visual_init();
+    media_init();
+    media_set_shuffle(settings.music_shuffle);
+    ESP_LOGI(TAG, "Optional visual/media state initialized after home render");
 
     ESP_LOGI(TAG, "Stage 5/7: initialize GT911 touch independently");
     e = board_touch_init();
@@ -796,7 +941,10 @@ void app_main(void)
         return;
     }
 
+    ui_starting_marker = 0;
     ESP_LOGI(TAG, "Hector UI ready. Display, touch, audio and network failures are now isolated.");
+    ESP_LOGI(TAG, "Final main task stack high-water mark=%u bytes",
+             (unsigned)uxTaskGetStackHighWaterMark(NULL));
     ESP_LOGI(TAG, "============================================================");
     if (settings_valid(&settings)) {
         submit(JOB_CONNECT, NULL);

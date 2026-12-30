@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.4
+
+- Fix a likely post-splash restart when updating a device that already contains v1-v4 settings in NVS: migrate all large settings structures in PSRAM instead of placing several 1-1.5 KiB blobs and return values on the 8 KiB main-task stack.
+- Increase the ESP-IDF main task stack to 16 KiB and verify the resolved value before a release can be published.
+- Arm startup recovery before NVS migration and include software resets, so an early panic leaves a visible safe-mode screen instead of repeating the startup animation indefinitely.
+- Render the home screen before initializing optional visual/media state. Register the MP3 decoder only when the first MP3 is actually played.
+- Log main-task stack headroom after settings migration and after startup for UART diagnostics.
+- Keep the V1.1 RGB888 display, ESP-Hosted, touch, audio, camera, QNAP, microSD and partition configuration unchanged.
+
 ## 0.4.3
 
 - Remove an unused QNAP folder helper.
