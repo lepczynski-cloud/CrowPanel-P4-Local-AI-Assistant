@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.2
+
+- Fix strict GCC `-Werror=format-truncation` failures in the Setup AP form by replacing oversized temporary-to-settings `snprintf` copies with checked, length-aware assignments.
+- Reject malformed URL encoding, embedded NUL bytes and overlong form values instead of silently truncating Wi-Fi, LocalAI, weather, companion or QNAP settings.
+- Preserve existing passwords and access tokens when their setup fields are intentionally left blank.
+- Harden AP startup and HTTP handler registration, and remove misleading one-line control flow found by strict host compilation.
+- Reject overlong microSD picture paths and labels cleanly instead of allowing implicit truncation.
+- Keep the V1.1 RGB888 display, ESP-Hosted, audio, camera, QNAP, microSD and partition configuration unchanged.
+
 ## 0.4.1
 
 - Fix the RGB888 build validation for LVGL 9.2.2 by checking its real Kconfig symbols (`CONFIG_LV_COLOR_DEPTH_24` and derived depth 24) instead of the unavailable `CONFIG_LV_COLOR_FORMAT_RGB888` symbol.

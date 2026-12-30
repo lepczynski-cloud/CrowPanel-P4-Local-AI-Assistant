@@ -72,7 +72,9 @@ uint8_t *companion_get(const settings_t*s,const char*path,size_t limit,size_t*n)
  int64_t len=esp_http_client_fetch_headers(c);if(esp_http_client_get_status_code(c)!=200||len>(int64_t)limit)goto done;
  r=heap_caps_malloc(limit+1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);if(!r)goto done;
  while(*n<limit){int count=esp_http_client_read(c,(char*)r+*n,limit-*n);if(count<0)goto done;if(!count)break;*n+=(size_t)count;}
- if(!esp_http_client_is_complete_data_received(c))goto done;r[*n]=0;ok=true;
+ if(!esp_http_client_is_complete_data_received(c))goto done;
+ r[*n]=0;
+ ok=true;
 done:
  esp_http_client_close(c);esp_http_client_cleanup(c);if(!ok){free(r);r=NULL;*n=0;}return r;
 }

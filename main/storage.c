@@ -39,6 +39,16 @@ typedef struct {
     char title[96];
 } picture_entry_t;
 
+static bool copy_text_checked(char *dst, size_t cap, const char *src)
+{
+    if (!dst || cap == 0 || !src) return false;
+    size_t n = 0;
+    while (n < cap && src[n]) n++;
+    if (n >= cap) { dst[0] = 0; return false; }
+    memcpy(dst, src, n + 1);
+    return true;
+}
+
 static void storage_take(void)
 {
     if (!storage_lock) storage_lock = xSemaphoreCreateMutex();
@@ -248,8 +258,8 @@ static unsigned collect_pictures(const char *dir, const char *query, picture_ent
         const char *relative = path;
         if (!strncmp(relative, SD_ROOT "/", strlen(SD_ROOT) + 1)) relative += strlen(SD_ROOT) + 1;
         if (!text_contains(entry->d_name, query) && !text_contains(relative, query)) continue;
-        snprintf(items[count].path, sizeof(items[count].path), "%s", path);
-        snprintf(items[count].title, sizeof(items[count].title), "%s", relative);
+        if (!copy_text_checked(items[count].path, sizeof(items[count].path), path) ||
+            !copy_text_checked(items[count].title, sizeof(items[count].title), relative)) continue;
         count++;
     }
     closedir(handle);
@@ -272,7 +282,7 @@ bool storage_list_pictures(const char *query, char *out, size_t cap)
     card_t cards[6] = {0};
     for (unsigned i = 0; i < count; ++i) {
         snprintf(cards[i].label, sizeof(cards[i].label), "IMAGE %u", i + 1);
-        snprintf(cards[i].value, sizeof(cards[i].value), "%s", items[i].title);
+        copy_text_checked(cards[i].value, sizeof(cards[i].value), items[i].title);
         cards[i].percent = -1;
     }
     visual_cards("Pictures on microSD", cards, count);

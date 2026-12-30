@@ -43,7 +43,22 @@ static const char*TAG="hector";
 static unsigned last_greeting=99;
 static const char*greetings[]={"Hector online. How may I assist?","All systems ready. Your move.","Good to see you. Ready when you are."};
 static const char*greetings_pl[]={"Hector gotowy. W czym moge pomoc?","Wszystkie systemy gotowe. Czekam na polecenia.","Dobrze cie widziec. Jestem do dyspozycji."};
-void report(const char*s,const char*t,bool b){xSemaphoreTake(state_mutex,portMAX_DELAY);snprintf(current_state,sizeof current_state,"%s",s);if(t)snprintf(current_text,sizeof current_text,"%s",t);busy=b;xSemaphoreGive(state_mutex);}
+static void copy_text(char *dst,size_t cap,const char *src)
+{
+    if(!dst||cap==0)return;
+    if(!src)src="";
+    size_t n=0;
+    while(n+1<cap&&src[n]){dst[n]=src[n];n++;}
+    dst[n]=0;
+}
+static bool text_fits(const char *src,size_t cap)
+{
+    if(!src||cap==0)return false;
+    size_t n=0;
+    while(n<cap&&src[n])n++;
+    return n<cap;
+}
+void report(const char*s,const char*t,bool b){xSemaphoreTake(state_mutex,portMAX_DELAY);copy_text(current_state,sizeof current_state,s);if(t)copy_text(current_text,sizeof current_text,t);busy=b;xSemaphoreGive(state_mutex);}
 void state_read(char*s,char*t,bool*b){xSemaphoreTake(state_mutex,portMAX_DELAY);strcpy(s,current_state);strcpy(t,current_text);*b=busy;xSemaphoreGive(state_mutex);}
 void wake_suspend(bool s){atomic_store(&wake_suspended,s);}
 bool confirmation_pending(void){return atomic_load(&pending_action)!=CONFIRM_NONE;}
@@ -160,7 +175,6 @@ typedef struct {
     char weather_city[64], weather_country[3];
 } legacy_settings_v3_t;
 typedef struct {char ssid[33],password[65],host[16],port[6],token[128];char chat[96],vision[96],stt[96],tts[96],voice[64];bool speak,polish;int volume,brightness;} old_settings_t;
-static void copy_text(char *dst,size_t cap,const char *src){snprintf(dst,cap,"%s",src?src:"");}
 static settings_t settings_defaults(void)
 {
     settings_t s={
@@ -235,22 +249,42 @@ static bool wifi_stack_init(void)
  wifi_initialized=true;return true;
 }
 
-static void url_decode_form(const char *src,char *dst,size_t cap)
+typedef enum { FORM_FIELD_INVALID=-1, FORM_FIELD_MISSING=0, FORM_FIELD_OK=1 } form_field_result_t;
+static bool url_decode_form(const char *src,char *dst,size_t cap)
 {
- size_t n=0;if(!cap)return;
- while(*src&&n+1<cap){
-  if(*src=='+'){dst[n++]=' ';src++;continue;}
-  if(*src=='%'&&isxdigit((unsigned char)src[1])&&isxdigit((unsigned char)src[2])){
-   char h[3]={src[1],src[2],0};dst[n++]=(char)strtoul(h,NULL,16);src+=3;continue;
-  }
-  dst[n++]=*src++;
+ if(!src||!dst||cap==0)return false;
+ size_t n=0;
+ while(*src){
+  unsigned char decoded;
+  if(*src=='+'){decoded=' ';src++;}
+  else if(*src=='%'){
+   if(!src[1]||!src[2]||!isxdigit((unsigned char)src[1])||!isxdigit((unsigned char)src[2])){dst[0]=0;return false;}
+   char h[3]={src[1],src[2],0};decoded=(unsigned char)strtoul(h,NULL,16);src+=3;
+   if(decoded==0){dst[0]=0;return false;}
+  }else decoded=(unsigned char)*src++;
+  if(n+1>=cap){dst[0]=0;return false;}
+  dst[n++]=(char)decoded;
  }
  dst[n]=0;
+ return true;
 }
-static bool form_value(const char *body,const char *key,char *out,size_t cap)
+static form_field_result_t form_value(const char *body,const char *key,char *out,size_t cap)
 {
- char encoded[1024];if(httpd_query_key_value(body,key,encoded,sizeof encoded)!=ESP_OK){if(cap)out[0]=0;return false;}
- url_decode_form(encoded,out,cap);return true;
+ char encoded[1024];
+ esp_err_t err=httpd_query_key_value(body,key,encoded,sizeof encoded);
+ if(err==ESP_ERR_NOT_FOUND){if(cap)out[0]=0;return FORM_FIELD_MISSING;}
+ if(err!=ESP_OK||!url_decode_form(encoded,out,cap)){if(cap)out[0]=0;return FORM_FIELD_INVALID;}
+ return FORM_FIELD_OK;
+}
+static bool form_assign_text(const char *body,const char *key,char *dst,size_t cap,bool preserve_on_empty)
+{
+ char value[512];
+ form_field_result_t result=form_value(body,key,value,sizeof value);
+ if(result==FORM_FIELD_MISSING)return true;
+ if(result!=FORM_FIELD_OK||!text_fits(value,cap))return false;
+ if(preserve_on_empty&&!value[0])return true;
+ copy_text(dst,cap,value);
+ return true;
 }
 static void html_escape(const char *src,char *dst,size_t cap)
 {
@@ -290,21 +324,24 @@ static esp_err_t setup_save_post(httpd_req_t *req)
  if(req->content_len<=0||req->content_len>4096){httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Invalid form");return ESP_FAIL;}
  char *body=calloc(1,(size_t)req->content_len+1);if(!body)return ESP_ERR_NO_MEM;
  int got=0;while(got<req->content_len){int r=httpd_req_recv(req,body+got,req->content_len-got);if(r<=0){free(body);return ESP_FAIL;}got+=r;}
- settings_t c=config_copy();char value[512];
- if(form_value(body,"ssid",value,sizeof value))snprintf(c.ssid,sizeof c.ssid,"%s",value);
- if(form_value(body,"password",value,sizeof value)&&value[0])snprintf(c.password,sizeof c.password,"%s",value);
- if(form_value(body,"host",value,sizeof value))snprintf(c.host,sizeof c.host,"%s",value);
- if(form_value(body,"port",value,sizeof value))snprintf(c.port,sizeof c.port,"%s",value);
- if(form_value(body,"companion",value,sizeof value))snprintf(c.companion_host,sizeof c.companion_host,"%s",value);
- if(form_value(body,"ctoken",value,sizeof value)&&value[0])snprintf(c.companion_token,sizeof c.companion_token,"%s",value);
- if(form_value(body,"city",value,sizeof value))snprintf(c.weather_city,sizeof c.weather_city,"%s",value);
- if(form_value(body,"country",value,sizeof value)){for(size_t i=0;value[i];i++)value[i]=(char)toupper((unsigned char)value[i]);snprintf(c.weather_country,sizeof c.weather_country,"%s",value);}
- if(form_value(body,"station",value,sizeof value))snprintf(c.weather_host,sizeof c.weather_host,"%s",value);
- if(form_value(body,"nas_host",value,sizeof value))snprintf(c.nas_host,sizeof c.nas_host,"%s",value);
- if(form_value(body,"nas_share",value,sizeof value))snprintf(c.nas_share,sizeof c.nas_share,"%s",value);
- if(form_value(body,"nas_user",value,sizeof value))snprintf(c.nas_user,sizeof c.nas_user,"%s",value);
- if(form_value(body,"nas_password",value,sizeof value)&&value[0])snprintf(c.nas_password,sizeof c.nas_password,"%s",value);
- if(form_value(body,"nas_folders",value,sizeof value))snprintf(c.nas_folders,sizeof c.nas_folders,"%s",value);
+ settings_t c=config_copy();
+ bool fields_ok=
+  form_assign_text(body,"ssid",c.ssid,sizeof c.ssid,false)&&
+  form_assign_text(body,"password",c.password,sizeof c.password,true)&&
+  form_assign_text(body,"host",c.host,sizeof c.host,false)&&
+  form_assign_text(body,"port",c.port,sizeof c.port,false)&&
+  form_assign_text(body,"companion",c.companion_host,sizeof c.companion_host,false)&&
+  form_assign_text(body,"ctoken",c.companion_token,sizeof c.companion_token,true)&&
+  form_assign_text(body,"city",c.weather_city,sizeof c.weather_city,false)&&
+  form_assign_text(body,"country",c.weather_country,sizeof c.weather_country,false)&&
+  form_assign_text(body,"station",c.weather_host,sizeof c.weather_host,false)&&
+  form_assign_text(body,"nas_host",c.nas_host,sizeof c.nas_host,false)&&
+  form_assign_text(body,"nas_share",c.nas_share,sizeof c.nas_share,false)&&
+  form_assign_text(body,"nas_user",c.nas_user,sizeof c.nas_user,false)&&
+  form_assign_text(body,"nas_password",c.nas_password,sizeof c.nas_password,true)&&
+  form_assign_text(body,"nas_folders",c.nas_folders,sizeof c.nas_folders,false);
+ if(!fields_ok){free(body);httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"A form field is malformed or longer than the allowed limit.");return ESP_FAIL;}
+ for(size_t i=0;c.weather_country[i];i++)c.weather_country[i]=(char)toupper((unsigned char)c.weather_country[i]);
  c.music_network_default=strstr(body,"network_default=on")!=NULL;
  c.music_shuffle=strstr(body,"shuffle=on")!=NULL;
  free(body);
@@ -317,24 +354,51 @@ static esp_err_t setup_save_post(httpd_req_t *req)
 static esp_err_t setup_redirect(httpd_req_t *req){httpd_resp_set_status(req,"302 Found");httpd_resp_set_hdr(req,"Location","/");return httpd_resp_send(req,NULL,0);}
 static bool setup_server_start(void)
 {
- if(setup_httpd)return true;httpd_config_t cfg=HTTPD_DEFAULT_CONFIG();cfg.max_uri_handlers=8;cfg.stack_size=6144;
+ if(setup_httpd)return true;
+ httpd_config_t cfg=HTTPD_DEFAULT_CONFIG();
+ cfg.max_uri_handlers=8;
+ cfg.stack_size=6144;
  if(httpd_start(&setup_httpd,&cfg)!=ESP_OK)return false;
  const httpd_uri_t root={.uri="/",.method=HTTP_GET,.handler=setup_get};
  const httpd_uri_t save={.uri="/save",.method=HTTP_POST,.handler=setup_save_post};
  const httpd_uri_t generate={.uri="/generate_204",.method=HTTP_GET,.handler=setup_redirect};
  const httpd_uri_t apple={.uri="/hotspot-detect.html",.method=HTTP_GET,.handler=setup_redirect};
  const httpd_uri_t ms={.uri="/connecttest.txt",.method=HTTP_GET,.handler=setup_redirect};
- httpd_register_uri_handler(setup_httpd,&root);httpd_register_uri_handler(setup_httpd,&save);httpd_register_uri_handler(setup_httpd,&generate);httpd_register_uri_handler(setup_httpd,&apple);httpd_register_uri_handler(setup_httpd,&ms);return true;
+ if(httpd_register_uri_handler(setup_httpd,&root)!=ESP_OK||
+    httpd_register_uri_handler(setup_httpd,&save)!=ESP_OK||
+    httpd_register_uri_handler(setup_httpd,&generate)!=ESP_OK||
+    httpd_register_uri_handler(setup_httpd,&apple)!=ESP_OK||
+    httpd_register_uri_handler(setup_httpd,&ms)!=ESP_OK){
+  httpd_stop(setup_httpd);
+  setup_httpd=NULL;
+  return false;
+ }
+ return true;
 }
 bool setup_ap_start(void)
 {
- if(atomic_load(&setup_ap_on))return true;if(!wifi_stack_init())return false;
- uint8_t mac[6]={0};esp_read_mac(mac,ESP_MAC_WIFI_SOFTAP);snprintf(setup_ap_ssid,sizeof setup_ap_ssid,"Hector-Setup-%02X%02X",mac[4],mac[5]);
- wifi_config_t ap={0};snprintf((char*)ap.ap.ssid,sizeof ap.ap.ssid,"%s",setup_ap_ssid);snprintf((char*)ap.ap.password,sizeof ap.ap.password,"%s",setup_ap_password);
- ap.ap.ssid_len=(uint8_t)strlen(setup_ap_ssid);ap.ap.channel=6;ap.ap.max_connection=4;ap.ap.authmode=WIFI_AUTH_WPA2_PSK;ap.ap.pmf_cfg.required=false;
+ if(atomic_load(&setup_ap_on))return true;
+ if(!wifi_stack_init())return false;
+ uint8_t mac[6]={0};
+ if(esp_read_mac(mac,ESP_MAC_WIFI_SOFTAP)!=ESP_OK)return false;
+ snprintf(setup_ap_ssid,sizeof setup_ap_ssid,"Hector-Setup-%02X%02X",mac[4],mac[5]);
+ wifi_config_t ap={0};
+ size_t ap_ssid_len=strlen(setup_ap_ssid);
+ size_t ap_password_len=strlen(setup_ap_password);
+ if(ap_ssid_len==0||ap_ssid_len>sizeof ap.ap.ssid||ap_password_len>=sizeof ap.ap.password)return false;
+ memcpy(ap.ap.ssid,setup_ap_ssid,ap_ssid_len);
+ memcpy(ap.ap.password,setup_ap_password,ap_password_len+1);
+ ap.ap.ssid_len=(uint8_t)ap_ssid_len;
+ ap.ap.channel=6;
+ ap.ap.max_connection=4;
+ ap.ap.authmode=WIFI_AUTH_WPA2_PSK;
+ ap.ap.pmf_cfg.required=false;
  wifi_mode_t mode=settings.ssid[0]?WIFI_MODE_APSTA:WIFI_MODE_AP;
  if(esp_wifi_set_mode(mode)!=ESP_OK||esp_wifi_set_config(WIFI_IF_AP,&ap)!=ESP_OK)return false;
- if(!setup_server_start())return false;atomic_store(&setup_ap_on,true);ESP_LOGI(TAG,"Setup AP ready: SSID=%s IP=192.168.4.1",setup_ap_ssid);return true;
+ if(!setup_server_start())return false;
+ atomic_store(&setup_ap_on,true);
+ ESP_LOGI(TAG,"Setup AP ready: SSID=%s IP=192.168.4.1",setup_ap_ssid);
+ return true;
 }
 void setup_ap_stop(void)
 {
@@ -343,17 +407,27 @@ void setup_ap_stop(void)
 bool setup_ap_active(void){return atomic_load(&setup_ap_on);}
 void setup_ap_describe(char *out,size_t cap)
 {
- if(!out||!cap)return;if(setup_ap_active())snprintf(out,cap,"Setup AP: %s / password %s / http://192.168.4.1",setup_ap_ssid,setup_ap_password);else snprintf(out,cap,"Setup AP is off");
+ if(!out||!cap)return;
+ if(setup_ap_active())snprintf(out,cap,"Setup AP: %s / password %s / http://192.168.4.1",setup_ap_ssid,setup_ap_password);
+ else snprintf(out,cap,"Setup AP is off");
 }
 bool wifi_start(const settings_t*c)
 {
- if(!settings_valid(c)||!wifi_stack_init())return false;esp_wifi_disconnect();atomic_store(&connected,false);
+ if(!settings_valid(c)||!wifi_stack_init())return false;
+ esp_wifi_disconnect();
+ atomic_store(&connected,false);
  if(esp_wifi_set_mode(setup_ap_active()?WIFI_MODE_APSTA:WIFI_MODE_STA)!=ESP_OK)return false;
- wifi_config_t wc={0};memcpy(wc.sta.ssid,c->ssid,strlen(c->ssid));memcpy(wc.sta.password,c->password,strlen(c->password));wc.sta.threshold.authmode=WIFI_AUTH_OPEN;
+ wifi_config_t wc={0};
+ memcpy(wc.sta.ssid,c->ssid,strlen(c->ssid));
+ memcpy(wc.sta.password,c->password,strlen(c->password));
+ wc.sta.threshold.authmode=WIFI_AUTH_OPEN;
  if(esp_wifi_set_config(WIFI_IF_STA,&wc)!=ESP_OK||esp_wifi_connect()!=ESP_OK)return false;
- for(int k=0;k<100&&!wifi_ready();k++)vTaskDelay(pdMS_TO_TICKS(200));return wifi_ready();
+ for(int k=0;k<100&&!wifi_ready();k++){
+  vTaskDelay(pdMS_TO_TICKS(200));
+ }
+ return wifi_ready();
 }
-bool submit(job_kind_t kind,const char*prompt){if(!jobs)return false;job_t j={.kind=kind,.cfg=config_copy()};snprintf(j.prompt,sizeof j.prompt,"%s",prompt?prompt:"");xSemaphoreTake(state_mutex,portMAX_DELAY);if(busy){xSemaphoreGive(state_mutex);return false;}busy=true;strcpy(current_state,"QUEUED");xSemaphoreGive(state_mutex);if(xQueueSend(jobs,&j,0)!=pdTRUE){report("READY","Unable to queue task.",false);return false;}return true;}
+bool submit(job_kind_t kind,const char*prompt){if(!jobs)return false;job_t j={.kind=kind,.cfg=config_copy()};if(prompt&&!text_fits(prompt,sizeof j.prompt))return false;copy_text(j.prompt,sizeof j.prompt,prompt);xSemaphoreTake(state_mutex,portMAX_DELAY);if(busy){xSemaphoreGive(state_mutex);return false;}busy=true;copy_text(current_state,sizeof current_state,"QUEUED");xSemaphoreGive(state_mutex);if(xQueueSend(jobs,&j,0)!=pdTRUE){report("READY","Unable to queue task.",false);return false;}return true;}
 static void reply(const settings_t*s,const char*text,bool speak)
 {
     const char *state=confirmation_pending()?"CONFIRM":waiting_for_selection?"CHOOSE MUSIC":"READY";
@@ -421,25 +495,51 @@ static bool prepare_music(const settings_t*s,library_kind_t k,const char*q,char*
     set_confirmation(CONFIRM_PLAY_FIRST);
     snprintf(out,cap,"Play %s? Choose Yes or No, or select a different item in the music library.",first);return true;
 }
+static bool append_folder(char *list,size_t cap,const char *folder)
+{
+    if(!list||cap==0||!folder||!*folder)return false;
+    size_t used=strlen(list);
+    size_t len=strlen(folder);
+    size_t separator=used?1U:0U;
+    if(used+separator+len>=cap)return false;
+    if(separator)list[used++]=';';
+    memcpy(list+used,folder,len+1);
+    return true;
+}
 static bool list_has_folder(const char *list,const char *folder)
 {
-    if(!list||!folder||!*folder)return false;char copy[256];snprintf(copy,sizeof copy,"%s",list);
-    char *save=NULL;for(char *p=strtok_r(copy,";",&save);p;p=strtok_r(NULL,";",&save)){
-        while(*p==' ')p++;char *e=p+strlen(p);while(e>p&&e[-1]==' ')*--e=0;if(!strcmp(p,folder))return true;
+    if(!list||!folder||!*folder||!text_fits(list,256))return false;
+    char copy[256];
+    copy_text(copy,sizeof copy,list);
+    char *save=NULL;
+    for(char *p=strtok_r(copy,";",&save);p;p=strtok_r(NULL,";",&save)){
+        while(*p==' ')p++;
+        char *e=p+strlen(p);
+        while(e>p&&e[-1]==' ')*--e=0;
+        if(!strcmp(p,folder))return true;
     }
     return false;
 }
 static bool toggle_folder(char *list,size_t cap,const char *folder,bool *enabled)
 {
-    char copy[256],next[256]={0};snprintf(copy,sizeof copy,"%s",list?list:"");bool found=false;
-    char *save=NULL;for(char *p=strtok_r(copy,";",&save);p;p=strtok_r(NULL,";",&save)){
-        while(*p==' ')p++;char *e=p+strlen(p);while(e>p&&e[-1]==' ')*--e=0;if(!*p)continue;
+    if(!list||cap==0||!folder||!*folder||!text_fits(list,256))return false;
+    char copy[256],next[256]={0};
+    copy_text(copy,sizeof copy,list);
+    bool found=false;
+    char *save=NULL;
+    for(char *p=strtok_r(copy,";",&save);p;p=strtok_r(NULL,";",&save)){
+        while(*p==' ')p++;
+        char *e=p+strlen(p);
+        while(e>p&&e[-1]==' ')*--e=0;
+        if(!*p)continue;
         if(!strcmp(p,folder)){found=true;continue;}
-        size_t used=strlen(next),need=strlen(p)+(used?1U:0U);if(used+need+1>=sizeof next)return false;
-        if(used)strcat(next,";");strcat(next,p);
+        if(!append_folder(next,sizeof next,p))return false;
     }
-    if(!found){size_t used=strlen(next),need=strlen(folder)+(used?1U:0U);if(used+need+1>=sizeof next)return false;if(used)strcat(next,";");strcat(next,folder);}
-    if(strlen(next)>=cap)return false;snprintf(list,cap,"%s",next);if(enabled)*enabled=!found;return true;
+    if(!found&&!append_folder(next,sizeof next,folder))return false;
+    if(!text_fits(next,cap))return false;
+    copy_text(list,cap,next);
+    if(enabled)*enabled=!found;
+    return true;
 }
 static bool command(const settings_t*s,const command_t*c,char*out,size_t cap,bool *vision)
 {
