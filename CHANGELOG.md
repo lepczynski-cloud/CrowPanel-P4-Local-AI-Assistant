@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.8
+
+- Fixed V1.1 EK79007 startup: use the panel reset/init sequence from Elecrow without the unsupported display on/off operation.
+- Added a UART checkpoint after panel initialization and DMA/PSRAM heap diagnostics before LVGL allocation.
+- Kept the verified low-memory ESP-Hosted configuration and existing flash layout unchanged.
+
 ## 0.2.7
 
 - Addressed a pre-app_main ESP-Hosted SDIO mempool allocation crash on P4 silicon v1.3.

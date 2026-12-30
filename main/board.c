@@ -190,7 +190,15 @@ esp_err_t board_display_init(void)
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_ek79007(dbi_handle, &panel_cfg, &panel_handle), TAG, "EK79007 create");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(panel_handle), TAG, "EK79007 reset");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_init(panel_handle), TAG, "EK79007 init");
-    ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(panel_handle, true), TAG, "EK79007 display on");
+    // EK79007 2.0.1 does not implement the optional disp_on_off callback.
+    // Elecrow's V1.1 BSP starts the DPI panel with panel_init alone.
+    // Backlight power remains independently controlled by GPIO31 PWM.
+    ESP_LOGI(TAG, "EK79007 panel init OK; DPI video path started");
+    const uint32_t dma_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+    ESP_LOGI(TAG, "Before LVGL: internal DMA free=%u largest=%u, PSRAM free=%u",
+             (unsigned)heap_caps_get_free_size(dma_caps),
+             (unsigned)heap_caps_get_largest_free_block(dma_caps),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
 
     ESP_LOGI(TAG, "Display stage 5/5: LVGL recovery-safe DMA buffer");
     lvgl_port_cfg_t lv_cfg = ESP_LVGL_PORT_INIT_CONFIG();
