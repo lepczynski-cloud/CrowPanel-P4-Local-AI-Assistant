@@ -13,7 +13,7 @@ This development preview targets **Elecrow ESP32 P4-Advance HMI Display 7.0 V1.1
 | microSD | SDMMC slot 0, CLK43/CMD44/D0=39, 1-bit, 10 MHz |
 | Flash | 16 MB; bootloader 0x2000, table 0x8000, NVS 0x9000, factory app 0x10000 |
 
-The display uses native little-endian RGB565 and two 1024 x 600 DPI framebuffers in PSRAM (about 2.34 MiB total). LVGL draws into these buffers directly and synchronizes buffer exchange with display refresh. Open Settings > Display check to inspect solid red, green, blue, white, black and gray areas.
+The V1.1 display uses native little-endian RGB565, one 1024 x 600 DPI framebuffer, two 1024 x 60 LVGL draw buffers in PSRAM, and DMA2D copies. LVGL has a dedicated additional 2 MiB PSRAM allocation pool. Settings and its keyboard are created on demand. Open Settings > Display check to inspect solid red, green, blue, white, black and gray areas. If a panic or watchdog reset occurs during initial home startup and the retained marker survives the reset, the next boot shows a recovery screen instead of attempting the full UI again. Capture UART0 at 115200 baud; a manual reset retries startup.
 
 The V1.1 C6 module uses the revised SDIO data pin order. Keep the matching original C6 firmware; the P4 installer does not update it. ESP-Hosted protocol compatibility, camera sensor tuning and the actual display/audio performance still need verification on a physical V1.1 board. The camera uses default registry component tuning. The audio path duplicates mono playback to both I2S slots, rather than promising independent stereo channels.
 

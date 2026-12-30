@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+- Extend LVGL's builtin allocator with a dedicated 2 MiB PSRAM pool; check allocation and heap integrity during startup.
+- Return to a V1.1 BSP-style single DPI framebuffer and two 60-line LVGL buffers with DMA2D copying; retain native RGB565 byte order.
+- Build the home view separately from the splash; create settings, keyboard and color check on demand.
+- Keep local motion at a 50 ms interval, remove large animated borders, gradients and whole-view slides.
+- Log graphics memory at startup checkpoints, verify the first LVGL home render event and use a retained recovery marker for early UI panics.
+- Preserve the validated V1.1 SDIO configuration, partition layout and app-only USB updates.
+
 ## 0.2.9
 
 - Corrected the RGB565 byte order for the P4 DPI framebuffer; removed in-place byte swapping.

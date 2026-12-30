@@ -47,6 +47,7 @@ bool confirmation_pending(void);
 bool ui_boot_splash(const char *message);
 void ui_boot_status(const char *message);
 bool ui_init(void);
+bool ui_home_rendered(void);
 esp_err_t board_display_init(void);
 esp_err_t board_touch_init(void);
 esp_err_t board_audio_init(void);

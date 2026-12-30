@@ -20,6 +20,8 @@
 #include "esp_timer.h"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
+#include "esp_attr.h"
+#include "esp_system.h"
 settings_t settings;
 static QueueHandle_t jobs;
 static SemaphoreHandle_t state_mutex,config_mutex;
@@ -182,8 +184,23 @@ static void log_boot_heap(const char *stage)
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
 }
 
+// Retained across a software panic/watchdog reset, not written to flash.
+// A manual reset or power cycle retries normal boot.
+#define UI_STARTING_MAGIC UINT32_C(0x48454330)
+RTC_NOINIT_ATTR static volatile uint32_t ui_starting_marker;
+static bool ui_startup_recovery(esp_reset_reason_t reason, uint32_t marker)
+{
+    return marker == UI_STARTING_MAGIC &&
+           (reason == ESP_RST_PANIC || reason == ESP_RST_TASK_WDT ||
+            reason == ESP_RST_INT_WDT || reason == ESP_RST_WDT);
+}
+
 void app_main(void)
 {
+    const esp_reset_reason_t reset_reason = esp_reset_reason();
+    const bool recover_ui = ui_startup_recovery(reset_reason, ui_starting_marker);
+    ui_starting_marker = 0;
+    ESP_LOGI(TAG, "Reset reason=%d; UI recovery=%s", (int)reset_reason, recover_ui ? "yes" : "no");
     const esp_app_desc_t *app = esp_app_get_description();
     ESP_LOGI(TAG, "============================================================");
     ESP_LOGI(TAG, "Hector %s boot: DHE04107D PCB V1.1, ESP32-P4 pre-v3 silicon", app->version);
@@ -216,6 +233,12 @@ void app_main(void)
     board_brightness(80);
     ESP_LOGI(TAG, "Stage 2/7: startup screen queued and backlight raised to 80 percent");
 
+    if (recover_ui) {
+        ui_boot_status("Previous UI startup failed. See UART0. Reset to retry.");
+        ESP_LOGE(TAG, "UI recovery mode: skipping the full interface and optional services after a startup panic");
+        return;
+    }
+
     ui_boot_status("Loading local settings...");
     ESP_LOGI(TAG, "Stage 3/7: initialize NVS and application resources");
     e = nvs_flash_init();
@@ -243,12 +266,26 @@ void app_main(void)
 
     ui_boot_status("Building the Hector interface...");
     ESP_LOGI(TAG, "Stage 4/7: create the full user interface");
+    ui_starting_marker = UI_STARTING_MAGIC;
     if (!ui_init()) {
+        ui_starting_marker = 0;
+        ui_boot_status("UI could not be created. See UART0.");
         ESP_LOGE(TAG, "FATAL stage 4/7: UI creation failed");
         return;
     }
+    // Wait for an actual LVGL render event, not just successful object creation.
+    for (unsigned attempt = 0; attempt < 100 && !ui_home_rendered(); ++attempt) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (!ui_home_rendered()) {
+        ESP_LOGE(TAG, "FATAL stage 4/7: no home render-ready event within 5 seconds; optional services not started");
+        return;
+    }
+    // Keep the marker armed briefly while the first refresh and timers finish.
+    vTaskDelay(pdMS_TO_TICKS(500));
+    ui_starting_marker = 0;
     board_brightness(settings.brightness);
-    ESP_LOGI(TAG, "Stage 4/7 complete: UI visible at brightness %d", settings.brightness);
+    ESP_LOGI(TAG, "Stage 4/7 complete: home initialized at brightness %d", settings.brightness);
 
     ESP_LOGI(TAG, "Stage 5/7: initialize GT911 touch independently");
     e = board_touch_init();

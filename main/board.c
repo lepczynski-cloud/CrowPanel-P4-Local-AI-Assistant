@@ -52,6 +52,10 @@ static esp_lcd_panel_handle_t panel_handle;
 static esp_lcd_panel_io_handle_t dbi_handle;
 static esp_lcd_dsi_bus_handle_t dsi_handle;
 static lv_display_t *display_handle;
+#define LVGL_PSRAM_POOL_BYTES (2U * 1024U * 1024U)
+#define LVGL_PROBE_BYTES (256U * 1024U)
+// The TLSF pool is owned by LVGL for the lifetime of the display.
+static void *lvgl_psram_pool;
 static esp_lcd_panel_io_handle_t touch_io_handle;
 static esp_lcd_touch_handle_t touch_handle;
 static lv_indev_t *touch_indev;
@@ -121,6 +125,57 @@ bool board_audio_ready(void)
     return audio_ready;
 }
 
+// LVGL 9.2.2 uses a separate 64 KiB TLSF arena by default. Extend it in
+// PSRAM instead of increasing the static internal-RAM arena (Hosted needs RAM).
+static esp_err_t display_lvgl_memory_init(void)
+{
+    if (!lvgl_port_lock(1000)) return ESP_ERR_TIMEOUT;
+    esp_err_t result = ESP_ERR_NO_MEM;
+    lvgl_psram_pool = heap_caps_aligned_alloc(64, LVGL_PSRAM_POOL_BYTES,
+                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!lvgl_psram_pool) {
+        ESP_LOGE(TAG, "LVGL: cannot allocate 2 MiB PSRAM arena");
+        goto done;
+    }
+    if (!lv_mem_add_pool(lvgl_psram_pool, LVGL_PSRAM_POOL_BYTES)) {
+        heap_caps_free(lvgl_psram_pool);
+        lvgl_psram_pool = NULL;
+        ESP_LOGE(TAG, "LVGL: cannot register PSRAM arena");
+        goto done;
+    }
+    // Once registered, never free this backing storage while LVGL is alive.
+    lv_mem_monitor_t monitor;
+    lv_mem_monitor(&monitor);
+    ESP_LOGI(TAG, "LVGL pool: total=%u free=%u largest=%u",
+             (unsigned)monitor.total_size, (unsigned)monitor.free_size,
+             (unsigned)monitor.free_biggest_size);
+    if (monitor.free_biggest_size < 1024U * 1024U) {
+        ESP_LOGE(TAG, "LVGL: expanded arena is smaller than expected");
+        goto done;
+    }
+    // Test the actual LVGL allocator, not only ESP-IDF's PSRAM heap.
+    uint8_t *probe = lv_malloc(LVGL_PROBE_BYTES);
+    if (!probe) goto done;
+    volatile uint8_t *check = probe;
+    for (size_t i = 0; i < LVGL_PROBE_BYTES; i += 4096) check[i] = (uint8_t)(i / 4096);
+    check[LVGL_PROBE_BYTES - 1] = 0xA5;
+    bool passed = check[LVGL_PROBE_BYTES - 1] == 0xA5;
+    for (size_t i = 0; i < LVGL_PROBE_BYTES; i += 4096) {
+        if (check[i] != (uint8_t)(i / 4096)) passed = false;
+    }
+    lv_free(probe);
+    if (!passed || lv_mem_test() != LV_RESULT_OK) {
+        ESP_LOGE(TAG, "LVGL: allocator self-check failed");
+        result = ESP_FAIL;
+        goto done;
+    }
+    ESP_LOGI(TAG, "LVGL allocator self-check OK (256 KiB allocation, page checks, TLSF integrity)");
+    result = ESP_OK;
+done:
+    lvgl_port_unlock();
+    return result;
+}
+
 esp_err_t board_display_init(void)
 {
     ESP_LOGI(TAG, "Display stage 1/5: power and backlight controller");
@@ -162,7 +217,7 @@ esp_err_t board_display_init(void)
         .dpi_clock_freq_mhz = 51,
         .virtual_channel = 0,
         .pixel_format = LCD_COLOR_PIXEL_FORMAT_RGB565,
-        .num_fbs = 2,
+        .num_fbs = 1,
         .video_timing = {
             .h_size = W,
             .v_size = H,
@@ -173,7 +228,7 @@ esp_err_t board_display_init(void)
             .vsync_pulse_width = 10,
             .vsync_front_porch = 12,
         },
-        .flags.use_dma2d = false,
+        .flags.use_dma2d = true,
     };
     const ek79007_vendor_config_t vendor_cfg = {
         .mipi_config = {
@@ -200,7 +255,7 @@ esp_err_t board_display_init(void)
              (unsigned)heap_caps_get_largest_free_block(dma_caps),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
 
-    ESP_LOGI(TAG, "Display stage 5/5: native RGB565 LE, double DPI framebuffer, synchronized direct rendering");
+    ESP_LOGI(TAG, "Display stage 5/5: native RGB565, DMA2D partial rendering");
     lvgl_port_cfg_t lv_cfg = ESP_LVGL_PORT_INIT_CONFIG();
     lv_cfg.task_priority = configMAX_PRIORITIES - 4;
     lv_cfg.task_stack = 16 * 1024;
@@ -208,17 +263,15 @@ esp_err_t board_display_init(void)
     lv_cfg.task_max_sleep_ms = 10;
     lv_cfg.timer_period_ms = 5;
     ESP_RETURN_ON_ERROR(lvgl_port_init(&lv_cfg), TAG, "LVGL port");
+    ESP_RETURN_ON_ERROR(display_lvgl_memory_init(), TAG, "LVGL PSRAM allocator");
 
     const lvgl_port_display_cfg_t display_cfg = {
         .io_handle = dbi_handle,
         .panel_handle = panel_handle,
         .control_handle = panel_handle,
-        // The P4 scans native little-endian RGB565 directly from the two
-        // DPI framebuffers. The port obtains both from the LCD driver when
-        // avoid_tearing is enabled. Size is in pixels, not bytes.
-        // Never byte-swap the retained DIRECT buffers: LVGL copies changed
-        // regions between them to keep subsequent frames consistent.
-        .buffer_size = W * H,
+        // V1.1 BSP-style path: one scanout framebuffer, separate LVGL
+        // draw buffers, DMA2D copies. Size is in pixels (60 scanlines).
+        .buffer_size = W * 60,
         .double_buffer = true,
         .hres = W,
         .vres = H,
@@ -232,19 +285,19 @@ esp_err_t board_display_init(void)
         .flags = {
             .buff_dma = false,
             .buff_spiram = true,
-            .sw_rotate = false,
+            .sw_rotate = true,
             .swap_bytes = false,
             .full_refresh = false,
-            .direct_mode = true,
+            .direct_mode = false,
         },
     };
     const lvgl_port_display_dsi_cfg_t dsi_display_cfg = {
-        .flags = {.avoid_tearing = true},
+        .flags = {.avoid_tearing = false},
     };
     display_handle = lvgl_port_add_disp_dsi(&display_cfg, &dsi_display_cfg);
     if (!display_handle) return ESP_ERR_NO_MEM;
     lv_display_set_default(display_handle);
-    ESP_LOGI(TAG, "Display and LVGL ready: 2 x %u-byte RGB565 LE framebuffers, VSYNC synchronized", (unsigned)(W * H * 2));
+    ESP_LOGI(TAG, "Display and LVGL ready: one DPI framebuffer, 2 x %u-byte RGB565 draw buffers, DMA2D", (unsigned)(W * 60 * 2));
     return ESP_OK;
 }
 
