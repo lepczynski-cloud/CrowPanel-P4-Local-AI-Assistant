@@ -138,9 +138,20 @@ static void scan_sd(const char *dir, const char *query, track_t *items, unsigned
         if (!strncmp(relative, root, strlen(root))) relative += strlen(root);
         if (!query_match(entry->d_name, query) && !query_match(relative, query)) continue;
         const char *extension = strrchr(relative, '.');
-        track_t *track = &items[(*n)++];
-        snprintf(track->path, sizeof(track->path), "%s", path);
-        snprintf(track->title, sizeof(track->title), "%.*s", extension ? (int)(extension - relative) : (int)strlen(relative), relative);
+        track_t *track = &items[*n];
+        const size_t path_len = strlen(path);
+        if (path_len >= sizeof(track->path)) continue;
+        // Never truncate the path used for playback. Only the display title
+        // may be shortened, and not in the middle of a UTF-8 character.
+        size_t title_len = extension ? (size_t)(extension - relative) : strlen(relative);
+        if (title_len >= sizeof(track->title)) {
+            title_len = sizeof(track->title) - 1;
+            while (title_len && ((unsigned char)relative[title_len] & 0xc0U) == 0x80U) title_len--;
+        }
+        memcpy(track->path, path, path_len + 1);
+        memcpy(track->title, relative, title_len);
+        track->title[title_len] = '\0';
+        ++*n;
     }
     closedir(handle);
 }
@@ -446,7 +457,7 @@ static bool mp3_play(const track_t *track, unsigned start, unsigned *frames)
                 if (!resampler.rate) {
                     resampler.rate = info.sample_rate;
                     resampler.channels = info.channel;
-                    ESP_LOGI(TAG, "MP3: %u Hz, %u channel(s)", info.sample_rate, info.channel);
+                    ESP_LOGI(TAG, "MP3: %u Hz, %u channel(s)", (unsigned)info.sample_rate, (unsigned)info.channel);
                 } else if (resampler.rate != info.sample_rate || resampler.channels != info.channel) goto done;
                 if (!resample_pcm(&resampler, decoded.buffer, decoded.decoded_size)) goto done;
                 decoded_any = true;

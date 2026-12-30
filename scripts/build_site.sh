@@ -3,7 +3,27 @@ set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 trap 'echo "P4 build failed; website firmware will not be published." >&2' ERR
 ROOT="$PWD"
+BUILD_TMP="$(mktemp -d)"
+trap 'rm -rf "$BUILD_TMP"' EXIT
+# Preserve the original exit status and summarize failures after noisy builds.
+run_stage() {
+  local stage="$1" logfile rc
+  shift
+  logfile="$BUILD_TMP/$stage.log"
+  printf '\n=== %s ===\n' "$stage"
+  if "$@" 2>&1 | tee "$logfile"; then
+    printf '=== %s: OK ===\n' "$stage"
+  else
+    rc=$?
+    printf '\n=== %s: FAILED (exit %s) ===\n' "$stage" "$rc" >&2
+    grep -inE '(^|[[:space:]])(fatal error:|error:|FAILED:|undefined reference|ninja:|Killed|Traceback|AssertionError|npm ERR!)' "$logfile" | tail -n 40 >&2 || true
+    printf '\n--- Final 80 lines of %s ---\n' "$stage" >&2
+    tail -n 80 "$logfile" >&2
+    return "$rc"
+  fi
+}
 rm -rf web/firmware build sdkconfig
+printf 'Hector release: %s\n' "$(cat VERSION)"
 export IDF_TOOLS_PATH="${IDF_TOOLS_PATH:-$ROOT/.idf/tools}"
 LOCAL_IDF="$ROOT/.idf/esp-idf"
 if [[ -z "${IDF_PATH:-}" || ! -f "$IDF_PATH/export.sh" || "$IDF_PATH" == "$LOCAL_IDF" ]]; then
@@ -25,10 +45,7 @@ fi
 set +u
 source "$IDF_PATH/export.sh"
 set -u
-idf.py -B build set-target esp32p4
-grep -qx 'CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y' sdkconfig
-grep -qx 'CONFIG_ESP32P4_REV_MIN_FULL=0' sdkconfig
-grep -qx 'CONFIG_ESP32P4_REV_MAX_FULL=199' sdkconfig
+run_stage configure idf.py -B build set-target esp32p4
 # Check the resolved values; Kconfig silently ignores obsolete or hidden options.
 # Never publish a V1.1 image with the generic C6 wiring or large startup pools.
 require_config() {
@@ -38,6 +55,9 @@ require_config() {
   fi
 }
 for option in \
+  'CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y' \
+  'CONFIG_ESP32P4_REV_MIN_FULL=0' \
+  'CONFIG_ESP32P4_REV_MAX_FULL=199' \
   'CONFIG_ESP_HOSTED_ENABLED=y' \
   'CONFIG_ESP_HOSTED_CP_TARGET_ESP32C6=y' \
   'CONFIG_ESP_HOSTED_SDIO_HOST_INTERFACE=y' \
@@ -71,15 +91,15 @@ for option in \
   require_config "$option"
 done
 printf 'Validated V1.1 SDIO pin map and low-memory Hosted configuration.\n'
-idf.py -B build build
-python tools/export_web.py build web/firmware
-python tools/verify_release.py web/firmware
+run_stage compile idf.py -B build build
+run_stage export python tools/export_web.py build web/firmware
+run_stage verify python tools/verify_release.py web/firmware
 # Pin the official Espressif browser loader and publish it locally, not via a CDN.
 # npm pack checks the registry tarball integrity and does not execute package scripts.
-VENDOR_TMP="$(mktemp -d)"
-trap 'rm -rf "$VENDOR_TMP"' EXIT
-npm pack --ignore-scripts --registry=https://registry.npmjs.org --pack-destination "$VENDOR_TMP" esptool-js@0.7.1
-python - "$VENDOR_TMP/esptool-js-0.7.1.tgz" <<'PY_VENDOR'
+VENDOR_TMP="$BUILD_TMP/vendor"
+mkdir -p "$VENDOR_TMP"
+run_stage download_installer npm pack --ignore-scripts --registry=https://registry.npmjs.org --pack-destination "$VENDOR_TMP" esptool-js@0.7.1
+run_stage unpack_installer python - "$VENDOR_TMP/esptool-js-0.7.1.tgz" <<'PY_VENDOR'
 import json, pathlib, sys, tarfile
 out=pathlib.Path('web/firmware')
 with tarfile.open(sys.argv[1], 'r:gz') as archive:
@@ -92,6 +112,6 @@ with tarfile.open(sys.argv[1], 'r:gz') as archive:
     if license_name:
         (out/'esptool-js-LICENSE.txt').write_bytes(archive.extractfile(license_name).read())
 PY_VENDOR
-node --check web/assets/site.js
-node --check web/firmware/esptool-js-0.7.1.mjs
+run_stage check_site_js node --check web/assets/site.js
+run_stage check_installer_js node --check web/firmware/esptool-js-0.7.1.mjs
 printf 'Validated P4 firmware and installer. Publish web/.\n'

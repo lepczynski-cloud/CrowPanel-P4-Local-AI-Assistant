@@ -506,20 +506,6 @@ static bool append_folder(char *list,size_t cap,const char *folder)
     memcpy(list+used,folder,len+1);
     return true;
 }
-static bool list_has_folder(const char *list,const char *folder)
-{
-    if(!list||!folder||!*folder||!text_fits(list,256))return false;
-    char copy[256];
-    copy_text(copy,sizeof copy,list);
-    char *save=NULL;
-    for(char *p=strtok_r(copy,";",&save);p;p=strtok_r(NULL,";",&save)){
-        while(*p==' ')p++;
-        char *e=p+strlen(p);
-        while(e>p&&e[-1]==' ')*--e=0;
-        if(!strcmp(p,folder))return true;
-    }
-    return false;
-}
 static bool toggle_folder(char *list,size_t cap,const char *folder,bool *enabled)
 {
     if(!list||cap==0||!folder||!*folder||!text_fits(list,256))return false;

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.3
+
+- Remove an unused QNAP folder helper.
+- Query microSD capacity through the ESP-IDF FatFs API; display unavailable capacity explicitly.
+- Check local music paths and bound display titles without splitting UTF-8 characters. Use checked copies in the settings UI and type-safe MP3 logging.
+- Report build stages and summarize command failures without publishing unverified firmware.
+
 ## 0.4.2
 
 - Fix strict GCC `-Werror=format-truncation` failures in the Setup AP form by replacing oversized temporary-to-settings `snprintf` copies with checked, length-aware assignments.

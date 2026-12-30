@@ -152,7 +152,11 @@ static void on_library(lv_event_t*e){
 }
 static void on_page(lv_event_t*e){
     media_view_t m;media_read(&m);if(m.kind==LIB_SD)return;int delta=(int)(intptr_t)lv_event_get_user_data(e);int page_offset=(int)m.offset+delta*MEDIA_MAX;
-    if(page_offset<0||(unsigned)page_offset>=m.total)return;char p[32];const char *name=m.kind==LIB_PLAYLISTS?"playlists":m.kind==LIB_NAS_FOLDERS?"folders":"tracks";snprintf(p,sizeof p,"%s:%d",name,page_offset);submit(JOB_LIBRARY,p);
+    if(page_offset<0||(unsigned)page_offset>=m.total)return;
+    char p[32];
+    const char *name=m.kind==LIB_PLAYLISTS?"playlists":m.kind==LIB_NAS_FOLDERS?"folders":"tracks";
+    snprintf(p,sizeof p,"%s:%d",name,page_offset);
+    submit(JOB_LIBRARY,p);
 }
 static void on_track(lv_event_t*e){char b[12];snprintf(b,sizeof b,"%u",(unsigned)(uintptr_t)lv_event_get_user_data(e));submit(JOB_SELECT,b);}
 static void on_play(lv_event_t*e){(void)e;submit(media_active()?JOB_PAUSE:JOB_RESUME,NULL);}
@@ -212,7 +216,9 @@ static void show_settings(lv_event_t*e)
     storage_status_t sd={0};storage_status(&sd);
     if(sd_status_label){
         char sd_text[180];
-        if(sd.mounted){
+        if(sd.mounted && !sd.total_bytes){
+            snprintf(sd_text,sizeof sd_text,"Card ready: capacity unavailable | %u MP3/WAV | %u JPEG",sd.music_count,sd.picture_count);
+        }else if(sd.mounted){
             unsigned long long free_mb=(unsigned long long)(sd.free_bytes/(1024ULL*1024ULL));
             unsigned long long total_mb=(unsigned long long)(sd.total_bytes/(1024ULL*1024ULL));
             snprintf(sd_text,sizeof sd_text,"Card ready: %llu MB free of %llu MB | %u MP3/WAV | %u JPEG",free_mb,total_mb,sd.music_count,sd.picture_count);
@@ -300,16 +306,22 @@ static void save(lv_event_t*e)
     };
     for(int i=0;i<17;i++){
         const char*t=lv_textarea_get_text(i<14?inputs[i]:i==14?weather_city_input:i==15?weather_country_input:timezone_input);
-        if(strlen(t)>=sizes[i]){
+        const size_t len = strlen(t);
+        if(len>=sizes[i]){
             lv_label_set_text(form_info,"Field is too long in UTF-8 bytes.");
             return;
         }
-        snprintf(dest[i],sizes[i],"%s",t);
+        memcpy(dest[i],t,len+1);
     }
     lv_obj_t *nas_inputs[]={nas_host_input,nas_share_input,nas_user_input,nas_password_input,nas_folders_input};
     char *nas_dest[]={c.nas_host,c.nas_share,c.nas_user,c.nas_password,c.nas_folders};
     size_t nas_sizes[]={sizeof c.nas_host,sizeof c.nas_share,sizeof c.nas_user,sizeof c.nas_password,sizeof c.nas_folders};
-    for(int i=0;i<5;i++){const char *text=lv_textarea_get_text(nas_inputs[i]);if(strlen(text)>=nas_sizes[i]){lv_label_set_text(form_info,"A QNAP field is too long.");return;}snprintf(nas_dest[i],nas_sizes[i],"%s",text);}
+    for(int i=0;i<5;i++){
+        const char *text=lv_textarea_get_text(nas_inputs[i]);
+        const size_t len=strlen(text);
+        if(len>=nas_sizes[i]){lv_label_set_text(form_info,"A QNAP field is too long.");return;}
+        memcpy(nas_dest[i],text,len+1);
+    }
     c.volume=lv_slider_get_value(volume_slider);
     c.brightness=lv_slider_get_value(brightness_slider);
     c.camera_brightness=lv_slider_get_value(camera_brightness_slider);
@@ -347,7 +359,13 @@ static void discover_qnap(lv_event_t *e)
     const char *companion=lv_textarea_get_text(inputs[11]);const char *token=lv_textarea_get_text(inputs[12]);
     const char *host=lv_textarea_get_text(nas_host_input),*share=lv_textarea_get_text(nas_share_input),*user=lv_textarea_get_text(nas_user_input),*password=lv_textarea_get_text(nas_password_input),*folders=lv_textarea_get_text(nas_folders_input);
     if(strlen(companion)>=sizeof cfg.companion_host||strlen(token)>=sizeof cfg.companion_token||strlen(host)>=sizeof cfg.nas_host||strlen(share)>=sizeof cfg.nas_share||strlen(user)>=sizeof cfg.nas_user||strlen(password)>=sizeof cfg.nas_password||strlen(folders)>=sizeof cfg.nas_folders){lv_label_set_text(form_info,"A QNAP or companion field is too long.");return;}
-    snprintf(cfg.companion_host,sizeof cfg.companion_host,"%s",companion);snprintf(cfg.companion_token,sizeof cfg.companion_token,"%s",token);snprintf(cfg.nas_host,sizeof cfg.nas_host,"%s",host);snprintf(cfg.nas_share,sizeof cfg.nas_share,"%s",share);snprintf(cfg.nas_user,sizeof cfg.nas_user,"%s",user);snprintf(cfg.nas_password,sizeof cfg.nas_password,"%s",password);snprintf(cfg.nas_folders,sizeof cfg.nas_folders,"%s",folders);
+    memcpy(cfg.companion_host,companion,strlen(companion)+1);
+    memcpy(cfg.companion_token,token,strlen(token)+1);
+    memcpy(cfg.nas_host,host,strlen(host)+1);
+    memcpy(cfg.nas_share,share,strlen(share)+1);
+    memcpy(cfg.nas_user,user,strlen(user)+1);
+    memcpy(cfg.nas_password,password,strlen(password)+1);
+    memcpy(cfg.nas_folders,folders,strlen(folders)+1);
     cfg.music_network_default=lv_obj_has_state(network_source_switch,LV_STATE_CHECKED);cfg.music_shuffle=lv_obj_has_state(shuffle_switch,LV_STATE_CHECKED);
     if(!settings_save(&cfg)){lv_label_set_text(form_info,"Check companion token, private QNAP IP and share name.");return;}
     media_set_shuffle(cfg.music_shuffle);show_home(NULL);music_open=true;display_context();submit(JOB_NAS_DISCOVER,NULL);
@@ -438,7 +456,9 @@ static void timer_cb(lv_timer_t*t)
     const char *track=media.title[0]?media.title:"No track selected";update_label(music_title,track);update_label(music_now_title,track);
     char stat[180];
     if(media.error[0])snprintf(stat,sizeof stat,"%s",media.error);
-    else if(media.sd_ready){
+    else if(media.sd_ready && !media.sd_total_bytes){
+        snprintf(stat,sizeof stat,"%s  |  %02u:%02u  |  SD ready%s",media.active?"PLAYING":media.paused?"PAUSED":"STOPPED",media.position/60,media.position%60,media.shuffle?"  |  SHUFFLE":"");
+    }else if(media.sd_ready){
         const unsigned long long free_mb=(unsigned long long)(media.sd_free_bytes/(1024ULL*1024ULL));
         snprintf(stat,sizeof stat,"%s  |  %02u:%02u  |  SD %llu MB free%s",media.active?"PLAYING":media.paused?"PAUSED":"STOPPED",media.position/60,media.position%60,free_mb,media.shuffle?"  |  SHUFFLE":"");
     }else snprintf(stat,sizeof stat,"%s  |  %02u:%02u%s",media.active?"PLAYING":media.paused?"PAUSED":"STOPPED",media.position/60,media.position%60,media.shuffle?"  |  SHUFFLE":"");

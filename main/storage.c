@@ -7,7 +7,6 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
-#include <sys/statvfs.h>
 #include <time.h>
 
 #include "driver/gpio.h"
@@ -124,14 +123,21 @@ static void refresh_locked(void)
         snprintf(cached.detail, sizeof(cached.detail), "No microSD card mounted");
         return;
     }
-    struct statvfs fs;
-    if (statvfs(SD_ROOT, &fs) == 0) {
-        cached.total_bytes = (uint64_t)fs.f_frsize * fs.f_blocks;
-        cached.free_bytes = (uint64_t)fs.f_frsize * fs.f_bavail;
+    // Query the mounted FatFs volume using the ESP-IDF 5.5 API.
+    uint64_t total = 0, available = 0;
+    const esp_err_t capacity_err = esp_vfs_fat_info(SD_ROOT, &total, &available);
+    if (capacity_err == ESP_OK && total > 0 && available <= total) {
+        cached.total_bytes = total;
+        cached.free_bytes = available;
+    } else if (capacity_err != ESP_OK) {
+        ESP_LOGW(TAG, "microSD capacity unavailable: %s", esp_err_to_name(capacity_err));
+    } else {
+        ESP_LOGW(TAG, "microSD reported inconsistent capacity values");
     }
     cached.music_count = count_files(SD_MUSIC_DIR, false, 0);
     cached.picture_count = count_files(SD_PICTURES_DIR, true, 0) + count_files(SD_PHOTOS_DIR, true, 0);
-    snprintf(cached.detail, sizeof(cached.detail), "FAT microSD ready");
+    snprintf(cached.detail, sizeof(cached.detail), "%s", cached.total_bytes ?
+             "FAT microSD ready" : "FAT microSD ready; capacity unavailable");
 }
 
 bool storage_mount(void)
@@ -201,9 +207,16 @@ void storage_status(storage_status_t *out)
 
 static void human_bytes(uint64_t bytes, char *out, size_t cap)
 {
-    const double gib = (double)bytes / (1024.0 * 1024.0 * 1024.0);
-    if (gib >= 1.0) snprintf(out, cap, "%.1f GB", gib);
-    else snprintf(out, cap, "%.0f MB", (double)bytes / (1024.0 * 1024.0));
+    const uint64_t gib = 1024ULL * 1024ULL * 1024ULL;
+    const uint64_t mib = 1024ULL * 1024ULL;
+    if (bytes >= gib) {
+        uint64_t whole = bytes / gib;
+        unsigned tenths = (unsigned)(((bytes % gib) * 10U + gib / 2U) / gib);
+        if (tenths == 10U) { ++whole; tenths = 0; }
+        snprintf(out, cap, "%llu.%c GB", (unsigned long long)whole, (int)('0' + tenths));
+    } else {
+        snprintf(out, cap, "%llu MB", (unsigned long long)((bytes + mib / 2U) / mib));
+    }
 }
 
 bool storage_status_cards(char *out, size_t cap)
@@ -217,8 +230,13 @@ bool storage_status_cards(char *out, size_t cap)
     storage_status_t status;
     storage_status(&status);
     char total[32], free_space[32], music[32], pictures[32];
-    human_bytes(status.total_bytes, total, sizeof(total));
-    human_bytes(status.free_bytes, free_space, sizeof(free_space));
+    if (status.total_bytes) {
+        human_bytes(status.total_bytes, total, sizeof(total));
+        human_bytes(status.free_bytes, free_space, sizeof(free_space));
+    } else {
+        snprintf(total, sizeof(total), "Unknown");
+        snprintf(free_space, sizeof(free_space), "Unknown");
+    }
     snprintf(music, sizeof(music), "%u MP3/WAV", status.music_count);
     snprintf(pictures, sizeof(pictures), "%u JPEG", status.picture_count);
     card_t cards[4] = {
@@ -232,8 +250,13 @@ bool storage_status_cards(char *out, size_t cap)
     snprintf(cards[2].value, sizeof(cards[2].value), "%s", music);
     snprintf(cards[3].value, sizeof(cards[3].value), "%s", pictures);
     visual_cards("microSD storage", cards, 4);
-    snprintf(out, cap, "microSD ready. %s free of %s. %u music files and %u pictures.",
-             free_space, total, status.music_count, status.picture_count);
+    if (status.total_bytes) {
+        snprintf(out, cap, "microSD ready. %s free of %s. %u music files and %u pictures.",
+                 free_space, total, status.music_count, status.picture_count);
+    } else {
+        snprintf(out, cap, "microSD ready. Capacity unavailable. %u music files and %u pictures.",
+                 status.music_count, status.picture_count);
+    }
     return true;
 }
 
