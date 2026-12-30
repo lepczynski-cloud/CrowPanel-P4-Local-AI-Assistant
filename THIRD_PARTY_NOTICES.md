@@ -1,6 +1,6 @@
 # Third-party components
 
-Project code and site structure build on Wojciech Lepczyński's existing MIT-licensed projects. The firmware uses ESP-IDF, ESP-Hosted, Espressif registry LCD, touch, LVGL port and video components, LVGL, cJSON, mbedTLS and FreeRTOS. Their source and license notices are supplied by the upstream SDK and component manager. This repository does not bundle the SDK, vendor binary firmware, model weights, or proprietary voices. The website uses the pinned Espressif esptool-js 0.7.1 bundle (Apache-2.0) on user request. The bundle is fetched from the official npm package during the website build. The LocalAI helper downloads the official upstream Compose file. Review the upstream licenses for redistributed binaries and models.
+Project code and site structure build on Wojciech Lepczyński's existing MIT-licensed projects. The firmware uses ESP-IDF, ESP-Hosted, Espressif registry LCD, touch, LVGL port and video components, LVGL, cJSON, mbedTLS and FreeRTOS. Their source and license notices are supplied by the upstream SDK and component manager. This repository does not bundle the SDK, vendor binary firmware, model weights, or proprietary voices. The website uses the pinned Espressif esptool-js 0.7.1 bundle (Apache-2.0) on user request. The bundle is fetched from the official npm package during the website build. The LocalAI helper downloads the official upstream Compose file. The optional Hector companion uses Python, Pillow, FFmpeg and smbprotocol for read-only local media access and SMB playback. Review the upstream licenses for redistributed binaries and models.
 
 - https://github.com/espressif/esp-idf
 - https://github.com/espressif/esp-hosted
@@ -8,6 +8,9 @@ Project code and site structure build on Wojciech Lepczyński's existing MIT-lic
 - https://github.com/lvgl/lvgl
 - https://github.com/espressif/esptool-js
 - https://github.com/mudler/LocalAI
+- https://ffmpeg.org/
+- https://python-pillow.github.io/
+- https://github.com/jborean93/smbprotocol
 
 ## Weather data
 

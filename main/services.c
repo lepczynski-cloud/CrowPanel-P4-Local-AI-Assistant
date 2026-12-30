@@ -52,7 +52,30 @@ static uint8_t *get(const char *host,unsigned port,const char *path,const char *
  *n=0;if(!local_ip(host)||!wifi_ready()||!path||path[0]!='/')return NULL;char url[1536];if(snprintf(url,sizeof url,"http://%s:%u%s",host,port,path)>=(int)sizeof url)return NULL;
  return get_url(url,token,user,password,limit,n);
 }
-uint8_t *companion_get(const settings_t*s,const char*path,size_t limit,size_t*n){*n=0;if(strlen(s->companion_token)<16)return NULL;return get(s->companion_host[0]?s->companion_host:s->host,8090,path,s->companion_token,NULL,NULL,limit,n);}
+uint8_t *companion_get(const settings_t*s,const char*path,size_t limit,size_t*n)
+{
+ *n=0;const char *host=s->companion_host[0]?s->companion_host:s->host;
+ if(strlen(s->companion_token)<16||!local_ip(host)||!wifi_ready()||!path||path[0]!='/')return NULL;
+ char url[1536],auth[160];if(snprintf(url,sizeof url,"http://%s:8090%s",host,path)>=(int)sizeof url)return NULL;
+ esp_http_client_config_t cfg={.url=url,.timeout_ms=7000,.disable_auto_redirect=true,.buffer_size=4096};
+ esp_http_client_handle_t c=esp_http_client_init(&cfg);if(!c)return NULL;
+ snprintf(auth,sizeof auth,"Bearer %s",s->companion_token);esp_http_client_set_header(c,"Authorization",auth);
+ if(s->nas_host[0]){
+  esp_http_client_set_header(c,"X-Hector-NAS-Host",s->nas_host);
+  esp_http_client_set_header(c,"X-Hector-NAS-Share",s->nas_share);
+  esp_http_client_set_header(c,"X-Hector-NAS-User",s->nas_user);
+  esp_http_client_set_header(c,"X-Hector-NAS-Password",s->nas_password);
+  esp_http_client_set_header(c,"X-Hector-NAS-Folders",s->nas_folders);
+ }
+ uint8_t*r=NULL;bool ok=false;
+ if(esp_http_client_open(c,0)!=ESP_OK)goto done;
+ int64_t len=esp_http_client_fetch_headers(c);if(esp_http_client_get_status_code(c)!=200||len>(int64_t)limit)goto done;
+ r=heap_caps_malloc(limit+1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);if(!r)goto done;
+ while(*n<limit){int count=esp_http_client_read(c,(char*)r+*n,limit-*n);if(count<0)goto done;if(!count)break;*n+=(size_t)count;}
+ if(!esp_http_client_is_complete_data_received(c))goto done;r[*n]=0;ok=true;
+done:
+ esp_http_client_close(c);esp_http_client_cleanup(c);if(!ok){free(r);r=NULL;*n=0;}return r;
+}
 static cJSON *companion_json(const settings_t*s,const char*path){size_t n;uint8_t*r=companion_get(s,path,32768,&n);if(!r)return NULL;cJSON*j=cJSON_ParseWithLength((char*)r,n);free(r);return j;}
 bool companion_clock(const settings_t*s){cJSON*j=companion_json(s,"/v1/time");const cJSON*e=cJSON_GetObjectItemCaseSensitive(j,"epoch");bool ok=cJSON_IsNumber(e)&&e->valuedouble>1700000000&&e->valuedouble<4102444800.0;if(ok){struct timeval t={.tv_sec=(time_t)e->valuedouble};settimeofday(&t,NULL);}cJSON_Delete(j);return ok;}
 bool companion_picture(const settings_t*s,const char*q,char*out,size_t cap){char encoded[ASK_MAX*3],path[ASK_MAX*3+80];url_encode(q,encoded,sizeof encoded);snprintf(path,sizeof path,"/v1/catalog?kind=pictures&q=%s",encoded);cJSON*j=companion_json(s,path);cJSON*item=cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(j,"items"),0);const char*id=cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item,"id")),*title=cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item,"title"));bool ok=false;size_t n;uint8_t*r=NULL;

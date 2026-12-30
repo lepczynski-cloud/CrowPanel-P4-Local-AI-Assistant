@@ -37,6 +37,9 @@ static bool ui_memory_available(const char *stage)
 
 // A persistent music dock sits below the assistant and context cards.
 static lv_obj_t *screen,*home,*setup,*keyboard,*fields,*status,*result,*ring,*core,*context,*chatbox,*visualbox,*musicbox,*musiclist,*context_title,*clock_label,*timer_label,*wake_label,*music_title,*music_status,*music_toggle_label,*list_info,*yesbtn,*nobtn,*talkbtn,*visionbtn,*music_toggle,*connect_button,*volume_slider,*brightness_slider,*speak_switch,*lang_switch,*wake_switch,*form_info,*ap_status_label,*canvas,*bigclock,*bars[10];
+static lv_obj_t *music_now_title,*music_now_meta,*music_shuffle_label,*volume_value_label;
+static lv_obj_t *camera_brightness_slider,*camera_contrast_slider,*camera_saturation_slider,*camera_hflip_switch,*camera_vflip_switch;
+static lv_obj_t *network_source_switch,*shuffle_switch,*nas_host_input,*nas_share_input,*nas_user_input,*nas_password_input,*nas_folders_input;
 static lv_obj_t *boot_status,*boot_track,*boot_scan;
 static lv_timer_t *boot_motion_timer;
 static atomic_bool home_rendered;
@@ -137,16 +140,33 @@ static void display_context(void)
 }
 static void show_chat(void){music_open=false;display_context();}
 static void on_job(lv_event_t*e){job_kind_t j=(job_kind_t)(intptr_t)lv_event_get_user_data(e);if(j==JOB_VOICE||j==JOB_VISION||j==JOB_WEATHER||j==JOB_CLOCK||j==JOB_DASHBOARD||j==JOB_YES||j==JOB_NO||j==JOB_CLEAR)show_chat();submit(j,NULL);}
-static void on_music(lv_event_t*e){(void)e;music_open=!music_open;display_context();if(music_open){static media_view_t m;media_read(&m);if(!m.count)submit(JOB_LIBRARY,"tracks:0");}}
-static void on_library(lv_event_t*e){intptr_t k=(intptr_t)lv_event_get_user_data(e);music_open=true;display_context();if(k==LIB_SD)submit(JOB_SD,NULL);else submit(JOB_LIBRARY,k==LIB_PLAYLISTS?"playlists:0":"tracks:0");}
-static void on_page(lv_event_t*e){static media_view_t m;media_read(&m);if(m.kind==LIB_SD)return;int delta=(int)(intptr_t)lv_event_get_user_data(e);int offset=(int)m.offset+delta*MEDIA_MAX;if(offset<0||(unsigned)offset>=m.total)return;char p[32];snprintf(p,sizeof p,"%s:%d",m.kind==LIB_PLAYLISTS?"playlists":"tracks",offset);submit(JOB_LIBRARY,p);}
+static void on_music(lv_event_t*e){
+    (void)e;music_open=!music_open;display_context();
+    if(music_open){media_view_t m;media_read(&m);if(!m.count){settings_t cfg;settings_get(&cfg);submit(cfg.music_network_default?JOB_LIBRARY:JOB_SD,cfg.music_network_default?"tracks:0":NULL);}}
+}
+static void on_library(lv_event_t*e){
+    intptr_t k=(intptr_t)lv_event_get_user_data(e);music_open=true;display_context();
+    if(k==LIB_SD)submit(JOB_SD,NULL);
+    else if(k==LIB_NAS_FOLDERS)submit(JOB_NAS_DISCOVER,NULL);
+    else submit(JOB_LIBRARY,k==LIB_PLAYLISTS?"playlists:0":"tracks:0");
+}
+static void on_page(lv_event_t*e){
+    media_view_t m;media_read(&m);if(m.kind==LIB_SD)return;int delta=(int)(intptr_t)lv_event_get_user_data(e);int page_offset=(int)m.offset+delta*MEDIA_MAX;
+    if(page_offset<0||(unsigned)page_offset>=m.total)return;char p[32];const char *name=m.kind==LIB_PLAYLISTS?"playlists":m.kind==LIB_NAS_FOLDERS?"folders":"tracks";snprintf(p,sizeof p,"%s:%d",name,page_offset);submit(JOB_LIBRARY,p);
+}
 static void on_track(lv_event_t*e){char b[12];snprintf(b,sizeof b,"%u",(unsigned)(uintptr_t)lv_event_get_user_data(e));submit(JOB_SELECT,b);}
 static void on_play(lv_event_t*e){(void)e;submit(media_active()?JOB_PAUSE:JOB_RESUME,NULL);}
+static void on_volume_adjust(lv_event_t*e){
+    int delta=(int)(intptr_t)lv_event_get_user_data(e);settings_t cfg;settings_get(&cfg);cfg.volume+=delta;if(cfg.volume<0)cfg.volume=0;if(cfg.volume>100)cfg.volume=100;
+    if(settings_save(&cfg)){board_volume(cfg.volume);char text[48];snprintf(text,sizeof text,"Volume %d%%",cfg.volume);update_label(volume_value_label,text);}
+}
+static void on_shuffle_toggle(lv_event_t*e){(void)e;submit(JOB_SHUFFLE,media_shuffle_enabled()?"0":"1");}
 static void hide_keyboard(void){if(!keyboard||!fields)return;lv_keyboard_set_textarea(keyboard,NULL);hidden(keyboard,true);lv_obj_set_height(fields,414);}
 static void focus(lv_event_t*e){lv_obj_t*ta=lv_event_get_target(e);lv_keyboard_set_textarea(keyboard,ta);hidden(keyboard,false);lv_obj_set_height(fields,185);lv_obj_scroll_to_view(ta,LV_ANIM_OFF);}
 static void key_event(lv_event_t*e){lv_event_code_t c=lv_event_get_code(e);if(c==LV_EVENT_READY||c==LV_EVENT_CANCEL)hide_keyboard();}
 static bool is_busy(void){char state[64];static char answer[ANSWER_MAX];bool b;state_read(state,answer,&b);return b;}
 static void show_home(lv_event_t*e){(void)e;hide_keyboard();setup_open=false;location_edit=false;display_test_open=false;if(display_test)hidden(display_test,true);hidden(setup,true);hidden(home,false);wake_suspend(false);}
+static void settings_job(lv_event_t *e){job_kind_t job=(job_kind_t)(intptr_t)lv_event_get_user_data(e);show_home(NULL);show_chat();submit(job,NULL);}
 static void switch_set(lv_obj_t*o,bool value){if(value)lv_obj_add_state(o,LV_STATE_CHECKED);else lv_obj_remove_state(o,LV_STATE_CHECKED);}
 static void show_settings(lv_event_t*e)
 {
@@ -175,7 +195,19 @@ static void show_settings(lv_event_t*e)
     switch_set(speak_switch,cfg.speak);
     switch_set(lang_switch,cfg.polish);
     switch_set(wake_switch,cfg.wake_enabled);
-    lv_label_set_text(form_info,"Weather needs only Wi-Fi and a location. A local station IP is optional.");
+    lv_slider_set_value(camera_brightness_slider,cfg.camera_brightness,LV_ANIM_OFF);
+    lv_slider_set_value(camera_contrast_slider,cfg.camera_contrast,LV_ANIM_OFF);
+    lv_slider_set_value(camera_saturation_slider,cfg.camera_saturation,LV_ANIM_OFF);
+    switch_set(camera_hflip_switch,cfg.camera_hflip);
+    switch_set(camera_vflip_switch,cfg.camera_vflip);
+    switch_set(network_source_switch,cfg.music_network_default);
+    switch_set(shuffle_switch,cfg.music_shuffle);
+    lv_textarea_set_text(nas_host_input,cfg.nas_host);
+    lv_textarea_set_text(nas_share_input,cfg.nas_share);
+    lv_textarea_set_text(nas_user_input,cfg.nas_user);
+    lv_textarea_set_text(nas_password_input,cfg.nas_password);
+    lv_textarea_set_text(nas_folders_input,cfg.nas_folders);
+    lv_label_set_text(form_info,"Weather needs only Wi-Fi and a location. Hardware tests and QNAP settings are below.");
     char ap[180];
     setup_ap_describe(ap,sizeof ap);
     lv_label_set_text(ap_status_label,ap);
@@ -263,15 +295,29 @@ static void save(lv_event_t*e)
         }
         snprintf(dest[i],sizes[i],"%s",t);
     }
+    lv_obj_t *nas_inputs[]={nas_host_input,nas_share_input,nas_user_input,nas_password_input,nas_folders_input};
+    char *nas_dest[]={c.nas_host,c.nas_share,c.nas_user,c.nas_password,c.nas_folders};
+    size_t nas_sizes[]={sizeof c.nas_host,sizeof c.nas_share,sizeof c.nas_user,sizeof c.nas_password,sizeof c.nas_folders};
+    for(int i=0;i<5;i++){const char *text=lv_textarea_get_text(nas_inputs[i]);if(strlen(text)>=nas_sizes[i]){lv_label_set_text(form_info,"A QNAP field is too long.");return;}snprintf(nas_dest[i],nas_sizes[i],"%s",text);}
     c.volume=lv_slider_get_value(volume_slider);
     c.brightness=lv_slider_get_value(brightness_slider);
+    c.camera_brightness=lv_slider_get_value(camera_brightness_slider);
+    c.camera_contrast=lv_slider_get_value(camera_contrast_slider);
+    c.camera_saturation=lv_slider_get_value(camera_saturation_slider);
     c.speak=lv_obj_has_state(speak_switch,LV_STATE_CHECKED);
     c.polish=lv_obj_has_state(lang_switch,LV_STATE_CHECKED);
     c.wake_enabled=lv_obj_has_state(wake_switch,LV_STATE_CHECKED);
+    c.camera_hflip=lv_obj_has_state(camera_hflip_switch,LV_STATE_CHECKED);
+    c.camera_vflip=lv_obj_has_state(camera_vflip_switch,LV_STATE_CHECKED);
+    c.music_network_default=lv_obj_has_state(network_source_switch,LV_STATE_CHECKED);
+    c.music_shuffle=lv_obj_has_state(shuffle_switch,LV_STATE_CHECKED);
     if(!settings_save(&c)){
         lv_label_set_text(form_info,"Check Wi-Fi, private addresses, weather city, country code, time zone and models.");
         return;
     }
+    board_brightness(c.brightness);board_volume(c.volume);
+    board_camera_configure(c.camera_brightness,c.camera_contrast,c.camera_saturation,c.camera_hflip,c.camera_vflip);
+    media_set_shuffle(c.music_shuffle);
     bool weather_only=false;
     if(location_edit&&wifi_ready()){
         settings_t compare;
@@ -283,6 +329,17 @@ static void save(lv_event_t*e)
     }
     show_home(NULL);
     submit(weather_only?JOB_WEATHER:JOB_CONNECT,NULL);
+}
+static void discover_qnap(lv_event_t *e)
+{
+    (void)e;if(is_busy())return;hide_keyboard();settings_t cfg;settings_get(&cfg);
+    const char *companion=lv_textarea_get_text(inputs[11]);const char *token=lv_textarea_get_text(inputs[12]);
+    const char *host=lv_textarea_get_text(nas_host_input),*share=lv_textarea_get_text(nas_share_input),*user=lv_textarea_get_text(nas_user_input),*password=lv_textarea_get_text(nas_password_input),*folders=lv_textarea_get_text(nas_folders_input);
+    if(strlen(companion)>=sizeof cfg.companion_host||strlen(token)>=sizeof cfg.companion_token||strlen(host)>=sizeof cfg.nas_host||strlen(share)>=sizeof cfg.nas_share||strlen(user)>=sizeof cfg.nas_user||strlen(password)>=sizeof cfg.nas_password||strlen(folders)>=sizeof cfg.nas_folders){lv_label_set_text(form_info,"A QNAP or companion field is too long.");return;}
+    snprintf(cfg.companion_host,sizeof cfg.companion_host,"%s",companion);snprintf(cfg.companion_token,sizeof cfg.companion_token,"%s",token);snprintf(cfg.nas_host,sizeof cfg.nas_host,"%s",host);snprintf(cfg.nas_share,sizeof cfg.nas_share,"%s",share);snprintf(cfg.nas_user,sizeof cfg.nas_user,"%s",user);snprintf(cfg.nas_password,sizeof cfg.nas_password,"%s",password);snprintf(cfg.nas_folders,sizeof cfg.nas_folders,"%s",folders);
+    cfg.music_network_default=lv_obj_has_state(network_source_switch,LV_STATE_CHECKED);cfg.music_shuffle=lv_obj_has_state(shuffle_switch,LV_STATE_CHECKED);
+    if(!settings_save(&cfg)){lv_label_set_text(form_info,"Check companion token, private QNAP IP and share name.");return;}
+    media_set_shuffle(cfg.music_shuffle);show_home(NULL);music_open=true;display_context();submit(JOB_NAS_DISCOVER,NULL);
 }
 static lv_obj_t *field(lv_obj_t*p,const char*name,int x,int y,int max,bool secret){label(p,name,x,y,&lv_font_montserrat_14,muted);lv_obj_t*t=lv_textarea_create(p);lv_obj_set_pos(t,x,y+21);lv_obj_set_size(t,445,43);lv_textarea_set_one_line(t,true);lv_textarea_set_max_length(t,max);lv_textarea_set_password_mode(t,secret);lv_obj_set_style_text_font(t,&lv_font_montserrat_20,0);lv_obj_set_style_text_color(t,col(ink),0);lv_obj_set_style_bg_color(t,col(bg),0);lv_obj_set_style_border_color(t,col(raised),0);lv_obj_set_style_border_width(t,1,0);lv_obj_add_event_cb(t,focus,LV_EVENT_FOCUSED,NULL);lv_obj_add_event_cb(t,focus,LV_EVENT_CLICKED,NULL);return t;}
 static void cloud_shape(lv_obj_t*p,int x,int y,uint32_t color){
@@ -340,10 +397,45 @@ static void weather_view(const weather_t*w){
  }
 }
 static void render_visual(const visual_t*v){bool preserve_music=music_open&&last_kind==VIEW_WEATHER&&v->kind==VIEW_WEATHER;weather_art=NULL;lv_obj_clean(visualbox);bigclock=NULL;canvas=NULL;last_kind=v->kind;if(v->kind==VIEW_CARDS){label_limit(label(visualbox,v->title,2,0,&lv_font_montserrat_14,muted),580);for(unsigned i=0;i<v->count&&i<6;i++){lv_obj_t*p=panel_at(visualbox,(i%2)*298,26+(i/2)*85,286,76,raised,12);label_limit(label(p,v->cards[i].label,12,8,&lv_font_montserrat_14,muted),262);label_limit(label(p,v->cards[i].value,12,29,&lv_font_montserrat_20,ink),262);if(v->cards[i].percent>=0){lv_obj_t*b=lv_bar_create(p);lv_obj_set_pos(b,12,61);lv_obj_set_size(b,262,5);lv_bar_set_range(b,0,100);lv_bar_set_value(b,v->cards[i].percent,LV_ANIM_OFF);lv_obj_set_style_bg_color(b,col(accent),LV_PART_INDICATOR);}}}else if(v->kind==VIEW_WEATHER){weather_view(&v->weather);}else if(v->kind==VIEW_CLOCK){bigclock=label(visualbox,"--:--",0,80,&lv_font_montserrat_48,accent);lv_obj_set_width(bigclock,588);lv_obj_set_style_text_align(bigclock,LV_TEXT_ALIGN_CENTER,0);lv_obj_t*d=label(visualbox,"LOCAL TIME",0,145,&lv_font_montserrat_20,muted);lv_obj_set_width(d,588);lv_obj_set_style_text_align(d,LV_TEXT_ALIGN_CENTER,0);}else if(v->kind==VIEW_PICTURE&&image_buffer){canvas=lv_canvas_create(visualbox);lv_canvas_set_buffer(canvas,image_buffer,PIC_W,PIC_H,LV_COLOR_FORMAT_RGB565);lv_obj_set_pos(canvas,0,0);}if(!preserve_music)music_open=false;display_context();}
-static void render_library(const media_view_t*m){lv_obj_clean(musiclist);char info[96];snprintf(info,sizeof info,"%s  |  %u-%u of %u",m->kind==LIB_SD?(m->sd_ready?"SD card":"No SD card"):m->kind==LIB_PLAYLISTS?"Playlists":"Network tracks",m->count?m->offset+1:0,m->offset+m->count,m->total);lv_label_set_text(list_info,info);if(!m->count){label(musiclist,"No items. Choose a source or check Settings.",8,8,&lv_font_montserrat_20,muted);return;}for(unsigned i=0;i<m->count;i++){lv_obj_t*b=button(musiclist,"",0,i*47,568,43,on_track,(void*)(uintptr_t)i);lv_obj_t*l=lv_obj_get_child(b,0);lv_obj_set_width(l,536);lv_label_set_long_mode(l,LV_LABEL_LONG_DOT);lv_obj_align(l,LV_ALIGN_LEFT_MID,14,0);lv_label_set_text(l,m->items[i]);}}
-static void timer_cb(lv_timer_t*t){(void)t;char s[64];static char a[ANSWER_MAX];bool b;state_read(s,a,&b);if(strcmp(s,prev_status)){lv_label_set_text(status,s);strcpy(prev_status,s);uint32_t color=!strcmp(s,"ERROR")||!strcmp(s,"OFFLINE")||!strcmp(s,"TOUCH OFFLINE")?amber:!strcmp(s,"LISTENING")||!strcmp(s,"CAMERA ACTIVE")?0x60efb7:!strcmp(s,"THINKING")||!strcmp(s,"TRANSCRIBING")?blue:accent;lv_obj_set_style_text_color(status,col(color),0);lv_obj_set_style_bg_color(ring,col(color),0);for(int i=0;i<3;i++)lv_obj_set_style_bg_color(orbit_dots[i],col(i==2?blue:color),0);}if(strcmp(a,prev_answer)){lv_label_set_text(result,a);strcpy(prev_answer,a);lv_obj_scroll_to_y(lv_obj_get_parent(result),0,LV_ANIM_OFF);}bool pending=confirmation_pending();hidden(yesbtn,!pending);hidden(nobtn,!pending);disabled(yesbtn,b);disabled(nobtn,b);disabled(talkbtn,b);disabled(visionbtn,b);disabled(connect_button,b);
- static media_view_t m;media_read(&m);if(m.revision!=previous_media){previous_media=m.revision;render_library(&m);}update_label(music_title,m.title[0]?m.title:"No track selected");char stat[156];if(m.error[0])snprintf(stat,sizeof stat,"%s",m.error);else snprintf(stat,sizeof stat,"%s  |  %02u:%02u%s",m.active?"PLAYING":m.paused?"PAUSED":"STOPPED",m.position/60,m.position%60,m.sd_ready?"  |  SD ready":"");update_label(music_status,stat);update_label(lv_obj_get_child(music_toggle,0),m.active?"Pause":"Play");motion_busy=b;motion_playing=m.active;motion_level=m.level>100?100:m.level;settings_t cfg;settings_get(&cfg);char wake[100];snprintf(wake,sizeof wake,"%s",m.active?"WAKE OFF DURING MUSIC":setup_open?"MIC DISABLED IN SETTINGS":b?"WAKE SUSPENDED":cfg.wake_enabled?"WAKE MODE ENABLED":"PUSH TO TALK");update_label(wake_label,wake);
- static visual_t v;visual_read(&v,image_buffer,previous_visual);if(v.revision!=previous_visual){previous_visual=v.revision;render_visual(&v);}if(pending){if(music_open){music_open=false;display_context();}if(last_kind!=VIEW_CHAT){last_kind=VIEW_CHAT;display_context();}}char clock[20],timer[32];clock_text(clock,sizeof clock);timer_text(timer,sizeof timer);update_label(clock_label,clock);update_label(timer_label,timer);if(bigclock)update_label(bigclock,clock);if(setup_open&&ap_status_label){char ap[180];setup_ap_describe(ap,sizeof ap);update_label(ap_status_label,ap);}}
+static void render_library(const media_view_t*m)
+{
+    lv_obj_clean(musiclist);char info[128];
+    const char *source=m->kind==LIB_SD?(m->sd_ready?"microSD WAV":"No microSD"):m->kind==LIB_PLAYLISTS?"QNAP playlists":m->kind==LIB_NAS_FOLDERS?"QNAP folders":"Network music";
+    snprintf(info,sizeof info,"%s  |  %u-%u of %u",source,m->count?m->offset+1:0,m->offset+m->count,m->total);lv_label_set_text(list_info,info);
+    if(!m->count){label(musiclist,m->kind==LIB_NAS_FOLDERS?"No folders. Check QNAP address, share, login and companion.":"No items. Choose a source or check Settings.",8,8,&lv_font_montserrat_14,muted);return;}
+    for(unsigned i=0;i<m->count;i++){
+        lv_obj_t*b=button(musiclist,"",0,i*43,568,39,on_track,(void*)(uintptr_t)i);
+        if(m->kind==LIB_NAS_FOLDERS&&!strncmp(m->items[i],"[x]",3))lv_obj_set_style_bg_color(b,col(0x17606b),0);
+        lv_obj_t*l=lv_obj_get_child(b,0);lv_obj_set_width(l,536);lv_label_set_long_mode(l,LV_LABEL_LONG_DOT);lv_obj_align(l,LV_ALIGN_LEFT_MID,14,0);lv_label_set_text(l,m->items[i]);
+    }
+}
+static void timer_cb(lv_timer_t*t)
+{
+    (void)t;char state[64];static char answer[ANSWER_MAX];bool is_busy_now;state_read(state,answer,&is_busy_now);
+    if(strcmp(state,prev_status)){
+        lv_label_set_text(status,state);strcpy(prev_status,state);
+        uint32_t color=!strcmp(state,"ERROR")||!strcmp(state,"OFFLINE")||!strcmp(state,"TOUCH OFFLINE")||!strcmp(state,"VOICE OFFLINE")?amber:!strcmp(state,"LISTENING")||!strcmp(state,"CAMERA ACTIVE")?0x60efb7:!strcmp(state,"THINKING")||!strcmp(state,"TRANSCRIBING")?blue:accent;
+        lv_obj_set_style_text_color(status,col(color),0);lv_obj_set_style_bg_color(ring,col(color),0);for(int i=0;i<3;i++)lv_obj_set_style_bg_color(orbit_dots[i],col(i==2?blue:color),0);
+    }
+    if(strcmp(answer,prev_answer)){lv_label_set_text(result,answer);strcpy(prev_answer,answer);lv_obj_scroll_to_y(lv_obj_get_parent(result),0,LV_ANIM_OFF);}
+    bool pending=confirmation_pending();hidden(yesbtn,!pending);hidden(nobtn,!pending);disabled(yesbtn,is_busy_now);disabled(nobtn,is_busy_now);disabled(talkbtn,is_busy_now);disabled(visionbtn,is_busy_now);disabled(connect_button,is_busy_now);
+
+    static media_view_t media;static bool was_active=false;media_read(&media);
+    if(media.revision!=previous_media){previous_media=media.revision;render_library(&media);}
+    if(media.active&&!was_active&&!pending&&!setup_open){music_open=true;display_context();}
+    was_active=media.active;
+    const char *track=media.title[0]?media.title:"No track selected";update_label(music_title,track);update_label(music_now_title,track);
+    char stat[180];if(media.error[0])snprintf(stat,sizeof stat,"%s",media.error);else snprintf(stat,sizeof stat,"%s  |  %02u:%02u%s%s",media.active?"PLAYING":media.paused?"PAUSED":"STOPPED",media.position/60,media.position%60,media.sd_ready?"  |  SD ready":"",media.shuffle?"  |  SHUFFLE":"");
+    update_label(music_status,stat);update_label(music_now_meta,stat);update_label(lv_obj_get_child(music_toggle,0),media.active?"Pause":"Play");update_label(music_shuffle_label,media.shuffle?"Shuffle on":"Shuffle off");
+    motion_busy=is_busy_now;motion_playing=media.active;motion_level=media.level>100?100:media.level;
+    settings_t cfg;settings_get(&cfg);char value[48];snprintf(value,sizeof value,"Vol %d%%",cfg.volume);update_label(volume_value_label,value);
+    char wake[100];snprintf(wake,sizeof wake,"%s",media.active?"WAKE OFF DURING MUSIC":setup_open?"MIC DISABLED IN SETTINGS":is_busy_now?"WAKE SUSPENDED":cfg.wake_enabled?"WAKE MODE ENABLED":"PUSH TO TALK");update_label(wake_label,wake);
+
+    static visual_t visual;visual_read(&visual,image_buffer,previous_visual);if(visual.revision!=previous_visual){previous_visual=visual.revision;render_visual(&visual);}
+    if(pending){if(music_open){music_open=false;display_context();}if(last_kind!=VIEW_CHAT){last_kind=VIEW_CHAT;display_context();}}
+    char clock[20],timer[32];clock_text(clock,sizeof clock);timer_text(timer,sizeof timer);update_label(clock_label,clock);update_label(timer_label,timer);if(bigclock)update_label(bigclock,clock);
+    if(setup_open&&ap_status_label){char ap[180];setup_ap_describe(ap,sizeof ap);update_label(ap_status_label,ap);}
+}
 // 20 Hz bounded motion. Only the small orb, weather illustration and music
 // bars change. Service polling remains at 150 ms, avoiding large copies at
 // animation frequency. Bar heights are amplitude-derived, not FFT bins.
@@ -408,13 +500,18 @@ style(screen,bg,0);home=panel_at(screen,0,0,1024,600,bg,0);lv_obj_set_style_bg_c
  context=panel_at(home,362,90,638,366,panel,22);outline(context,edge,1);context_title=label(context,"CONVERSATION",23,16,&lv_font_montserrat_14,accent);panel_at(context,24,42,588,1,edge,0);location_button=button(context,"Location",387,8,126,36,show_location,NULL);hidden(location_button,true);button(context,"Clear",523,8,90,36,on_job,(void*)JOB_CLEAR);
  chatbox=panel_at(context,24,54,590,294,panel,0);lv_obj_t*scroll=panel_at(chatbox,0,0,590,224,panel,0);lv_obj_add_flag(scroll,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_scroll_dir(scroll,LV_DIR_VER);result=label(scroll,"Initializing Hector.",0,0,&lv_font_montserrat_28,ink);lv_obj_set_width(result,568);lv_label_set_long_mode(result,LV_LABEL_LONG_WRAP);yesbtn=button(chatbox,"YES",0,237,283,50,on_job,(void*)JOB_YES);lv_obj_set_style_bg_color(yesbtn,col(0x17606b),0);nobtn=button(chatbox,"NO",300,237,283,50,on_job,(void*)JOB_NO);hidden(yesbtn,true);hidden(nobtn,true);
  visualbox=panel_at(context,24,54,588,294,panel,0);hidden(visualbox,true);
- musicbox=panel_at(context,24,54,590,294,panel,0);button(musicbox,"Songs",0,0,132,42,on_library,(void*)LIB_TRACKS);button(musicbox,"Playlists",140,0,150,42,on_library,(void*)LIB_PLAYLISTS);button(musicbox,"microSD",298,0,145,42,on_library,(void*)LIB_SD);button(musicbox,"<",451,0,63,42,on_page,(void*)(intptr_t)-1);button(musicbox,">",522,0,63,42,on_page,(void*)(intptr_t)1);list_info=label(musicbox,"Choose a source",3,50,&lv_font_montserrat_14,muted);musiclist=panel_at(musicbox,0,76,588,216,panel,0);lv_obj_add_flag(musiclist,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_scroll_dir(musiclist,LV_DIR_VER);hidden(musicbox,true);
+ musicbox=panel_at(context,24,54,590,294,panel,0);
+ button(musicbox,"Songs",0,0,100,40,on_library,(void*)LIB_TRACKS);button(musicbox,"Playlists",106,0,118,40,on_library,(void*)LIB_PLAYLISTS);button(musicbox,"Folders",230,0,105,40,on_library,(void*)LIB_NAS_FOLDERS);button(musicbox,"microSD",341,0,92,40,on_library,(void*)LIB_SD);button(musicbox,"<",439,0,70,40,on_page,(void*)(intptr_t)-1);button(musicbox,">",515,0,70,40,on_page,(void*)(intptr_t)1);
+ lv_obj_t *now=panel_at(musicbox,0,47,588,82,0x1a3047,14);outline(now,edge,1);label(now,"NOW PLAYING",14,9,&lv_font_montserrat_14,muted);music_now_title=label(now,"No track selected",14,31,&lv_font_montserrat_20,ink);label_limit(music_now_title,286);music_now_meta=label(now,"STOPPED",14,58,&lv_font_montserrat_14,muted);label_limit(music_now_meta,286);
+ button(now,"Prev",318,17,60,48,on_job,(void*)JOB_PREVIOUS);button(now,"Play",384,17,70,48,on_play,NULL);button(now,"Next",460,17,60,48,on_job,(void*)JOB_NEXT);lv_obj_t *shuffle=button(now,"Shuffle off",526,17,58,48,on_shuffle_toggle,NULL);music_shuffle_label=lv_obj_get_child(shuffle,0);lv_obj_set_style_text_font(music_shuffle_label,&lv_font_montserrat_14,0);lv_obj_set_width(music_shuffle_label,52);lv_label_set_long_mode(music_shuffle_label,LV_LABEL_LONG_WRAP);lv_obj_set_style_text_align(music_shuffle_label,LV_TEXT_ALIGN_CENTER,0);
+ list_info=label(musicbox,"Choose a source",3,136,&lv_font_montserrat_14,muted);musiclist=panel_at(musicbox,0,158,588,136,panel,0);lv_obj_add_flag(musiclist,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_scroll_dir(musiclist,LV_DIR_VER);hidden(musicbox,true);
  ui_heap_checkpoint("context cards created");
  lv_obj_t*dock=panel_at(home,24,470,976,108,panel,22);lv_obj_set_style_bg_color(dock,col(0x1a3047),0);outline(dock,edge,1);
  lv_obj_t*art=panel_at(dock,16,20,64,64,0x274763,15);lv_obj_set_style_bg_color(art,col(0x3a6289),0);lv_obj_t*note=label(art,LV_SYMBOL_AUDIO,0,0,&lv_font_montserrat_28,accent);lv_obj_center(note);
- label(dock,"NOW PLAYING",95,11,&lv_font_montserrat_14,muted);music_title=label(dock,"No track selected",94,33,&lv_font_montserrat_20,ink);label_limit(music_title,286);music_status=label(dock,"STOPPED",95,63,&lv_font_montserrat_14,muted);label_limit(music_status,285);
- for(int i=0;i<10;i++){bars[i]=lv_bar_create(dock);lv_obj_set_pos(bars[i],388+i*11,25);lv_obj_set_size(bars[i],7,60);lv_bar_set_range(bars[i],0,100);lv_bar_set_value(bars[i],0,LV_ANIM_OFF);lv_obj_set_style_bg_color(bars[i],col(raised),0);lv_obj_set_style_bg_color(bars[i],col(i<5?accent:blue),LV_PART_INDICATOR);lv_obj_set_style_radius(bars[i],4,LV_PART_INDICATOR);}
- button(dock,"Prev",512,24,78,60,on_job,(void*)JOB_PREVIOUS);music_toggle=button(dock,"Play",598,24,122,60,on_play,NULL);lv_obj_set_style_bg_color(music_toggle,col(0x225d70),0);outline(music_toggle,0x3c8d9b,1);button(dock,"Next",728,24,78,60,on_job,(void*)JOB_NEXT);lv_obj_t*lib=button(dock,"Library",814,24,144,60,on_music,NULL);music_toggle_label=lv_obj_get_child(lib,0);
+ label(dock,"NOW PLAYING",95,11,&lv_font_montserrat_14,muted);music_title=label(dock,"No track selected",94,33,&lv_font_montserrat_20,ink);label_limit(music_title,252);music_status=label(dock,"STOPPED",95,63,&lv_font_montserrat_14,muted);label_limit(music_status,252);
+ for(int i=0;i<10;i++){bars[i]=lv_bar_create(dock);lv_obj_set_pos(bars[i],354+i*10,25);lv_obj_set_size(bars[i],6,60);lv_bar_set_range(bars[i],0,100);lv_bar_set_value(bars[i],0,LV_ANIM_OFF);lv_obj_set_style_bg_color(bars[i],col(raised),0);lv_obj_set_style_bg_color(bars[i],col(i<5?accent:blue),LV_PART_INDICATOR);lv_obj_set_style_radius(bars[i],4,LV_PART_INDICATOR);}
+ button(dock,"-",464,24,48,60,on_volume_adjust,(void*)(intptr_t)-10);volume_value_label=label(dock,"Vol 55%",516,45,&lv_font_montserrat_14,muted);lv_obj_set_width(volume_value_label,64);lv_obj_set_style_text_align(volume_value_label,LV_TEXT_ALIGN_CENTER,0);button(dock,"+",584,24,48,60,on_volume_adjust,(void*)(intptr_t)10);
+ button(dock,"Prev",640,24,70,60,on_job,(void*)JOB_PREVIOUS);music_toggle=button(dock,"Play",718,24,92,60,on_play,NULL);lv_obj_set_style_bg_color(music_toggle,col(0x225d70),0);outline(music_toggle,0x3c8d9b,1);button(dock,"Next",818,24,70,60,on_job,(void*)JOB_NEXT);lv_obj_t*lib=button(dock,"Library",896,24,62,60,on_music,NULL);music_toggle_label=lv_obj_get_child(lib,0);lv_obj_set_style_text_font(music_toggle_label,&lv_font_montserrat_14,0);lv_obj_set_width(music_toggle_label,58);lv_label_set_long_mode(music_toggle_label,LV_LABEL_LONG_WRAP);lv_obj_set_style_text_align(music_toggle_label,LV_TEXT_ALIGN_CENTER,0);
  ui_heap_checkpoint("music dock created");
  if(lv_mem_test()!=LV_RESULT_OK){
      ESP_LOGE(UI_TAG,"LVGL heap integrity failure before loading home");
@@ -443,14 +540,10 @@ static bool create_settings_ui(void)
     setup=panel_at(screen,0,0,1024,600,bg,0);
     lv_obj_set_style_bg_color(setup,col(0x12253b),0);
     label(setup,"Hector / Settings",24,12,&lv_font_montserrat_28,ink);
-    form_info=label(setup,"",24,50,&lv_font_montserrat_14,muted);
-    lv_obj_set_width(form_info,976);
-    ap_status_label=label(setup,"",24,72,&lv_font_montserrat_14,accent);
-    lv_obj_set_width(ap_status_label,976);
+    form_info=label(setup,"",24,50,&lv_font_montserrat_14,muted);lv_obj_set_width(form_info,976);
+    ap_status_label=label(setup,"",24,72,&lv_font_montserrat_14,accent);lv_obj_set_width(ap_status_label,976);
     fields=panel_at(setup,24,100,976,414,panel,12);
-    lv_obj_add_flag(fields,LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_scroll_dir(fields,LV_DIR_VER);
-    lv_obj_set_style_pad_all(fields,12,0);
+    lv_obj_add_flag(fields,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_scroll_dir(fields,LV_DIR_VER);lv_obj_set_style_pad_all(fields,12,0);
     const char*fn[]={
         "Wi-Fi SSID","Wi-Fi password","LocalAI IPv4 (optional for weather)","Port",
         "LocalAI API token (optional)","Chat model ID","Vision model ID","STT model ID",
@@ -462,41 +555,47 @@ static bool create_settings_ui(void)
     int limits[]={32,64,15,5,127,95,95,95,95,63,47,15,127,15,63,2,79};
     for(int i=0;i<17;i++){
         lv_obj_t*t=field(fields,fn[i],i%2?480:8,(i/2)*76,limits[i],i==1||i==4||i==12);
-        if(i<14)inputs[i]=t;
-        else if(i==14)weather_city_input=t;
-        else if(i==15)weather_country_input=t;
-        else timezone_input=t;
+        if(i<14)inputs[i]=t;else if(i==14)weather_city_input=t;else if(i==15)weather_country_input=t;else timezone_input=t;
     }
-    label(fields,"Volume",8,690,&lv_font_montserrat_14,muted);
-    volume_slider=lv_slider_create(fields);
-    lv_obj_set_pos(volume_slider,8,721);
-    lv_obj_set_width(volume_slider,420);
-    lv_slider_set_range(volume_slider,0,100);
-    label(fields,"Brightness",480,690,&lv_font_montserrat_14,muted);
-    brightness_slider=lv_slider_create(fields);
-    lv_obj_set_pos(brightness_slider,480,721);
-    lv_obj_set_width(brightness_slider,420);
-    lv_slider_set_range(brightness_slider,10,100);
-    label(fields,"Speak replies",8,765,&lv_font_montserrat_20,ink);
-    speak_switch=lv_switch_create(fields);
-    lv_obj_set_pos(speak_switch,210,763);
-    label(fields,"Polish STT / replies",480,765,&lv_font_montserrat_20,ink);
-    lang_switch=lv_switch_create(fields);
-    lv_obj_set_pos(lang_switch,746,763);
-    label(fields,"Enable wake phrase",8,819,&lv_font_montserrat_20,ink);
-    wake_switch=lv_switch_create(fields);
-    lv_obj_set_pos(wake_switch,250,817);
-    label(fields,"Off while playing music or in Settings",480,824,&lv_font_montserrat_14,muted);
+
+    label(fields,"DEVICE CONTROLS",8,684,&lv_font_montserrat_20,accent);
+    label(fields,"Volume",8,722,&lv_font_montserrat_14,muted);volume_slider=lv_slider_create(fields);lv_obj_set_pos(volume_slider,8,753);lv_obj_set_width(volume_slider,420);lv_slider_set_range(volume_slider,0,100);
+    label(fields,"Display brightness",480,722,&lv_font_montserrat_14,muted);brightness_slider=lv_slider_create(fields);lv_obj_set_pos(brightness_slider,480,753);lv_obj_set_width(brightness_slider,420);lv_slider_set_range(brightness_slider,10,100);
+    label(fields,"Speak replies",8,797,&lv_font_montserrat_20,ink);speak_switch=lv_switch_create(fields);lv_obj_set_pos(speak_switch,210,795);
+    label(fields,"Polish STT / replies",480,797,&lv_font_montserrat_20,ink);lang_switch=lv_switch_create(fields);lv_obj_set_pos(lang_switch,746,795);
+    label(fields,"Enable wake phrase",8,851,&lv_font_montserrat_20,ink);wake_switch=lv_switch_create(fields);lv_obj_set_pos(wake_switch,250,849);
+    label(fields,"Off while playing music or in Settings",480,856,&lv_font_montserrat_14,muted);
+
+    label(fields,"CAMERA",8,914,&lv_font_montserrat_20,accent);
+    label(fields,"Brightness",8,951,&lv_font_montserrat_14,muted);camera_brightness_slider=lv_slider_create(fields);lv_obj_set_pos(camera_brightness_slider,8,982);lv_obj_set_width(camera_brightness_slider,420);lv_slider_set_range(camera_brightness_slider,0,100);
+    label(fields,"Contrast",480,951,&lv_font_montserrat_14,muted);camera_contrast_slider=lv_slider_create(fields);lv_obj_set_pos(camera_contrast_slider,480,982);lv_obj_set_width(camera_contrast_slider,420);lv_slider_set_range(camera_contrast_slider,0,100);
+    label(fields,"Saturation",8,1026,&lv_font_montserrat_14,muted);camera_saturation_slider=lv_slider_create(fields);lv_obj_set_pos(camera_saturation_slider,8,1057);lv_obj_set_width(camera_saturation_slider,420);lv_slider_set_range(camera_saturation_slider,0,100);
+    label(fields,"Mirror image",480,1026,&lv_font_montserrat_20,ink);camera_hflip_switch=lv_switch_create(fields);lv_obj_set_pos(camera_hflip_switch,690,1024);
+    label(fields,"Vertical flip",480,1072,&lv_font_montserrat_20,ink);camera_vflip_switch=lv_switch_create(fields);lv_obj_set_pos(camera_vflip_switch,690,1070);
+
+    label(fields,"HARDWARE TESTS",8,1130,&lv_font_montserrat_20,accent);
+    button(fields,"Speaker tones",8,1167,214,48,settings_job,(void*)JOB_TEST_SPEAKER);
+    button(fields,"Mic + playback",232,1167,214,48,settings_job,(void*)JOB_TEST_MIC);
+    button(fields,"Camera preview",456,1167,214,48,settings_job,(void*)JOB_TEST_CAMERA);
+    button(fields,"Hector voice",680,1167,220,48,settings_job,(void*)JOB_TEST_VOICE);
+
+    label(fields,"QNAP / NETWORK MUSIC",8,1242,&lv_font_montserrat_20,accent);
+    nas_host_input=field(fields,"QNAP private IPv4",8,1278,15,false);
+    nas_share_input=field(fields,"Shared folder name",480,1278,63,false);
+    nas_user_input=field(fields,"QNAP user",8,1354,63,false);
+    nas_password_input=field(fields,"QNAP password",480,1354,64,true);
+    nas_folders_input=field(fields,"Selected music folders (semicolon separated)",8,1430,255,false);
+    label(fields,"Use network music by default",480,1458,&lv_font_montserrat_20,ink);network_source_switch=lv_switch_create(fields);lv_obj_set_pos(network_source_switch,790,1456);
+    label(fields,"Shuffle by default",480,1504,&lv_font_montserrat_20,ink);shuffle_switch=lv_switch_create(fields);lv_obj_set_pos(shuffle_switch,720,1502);
+    button(fields,"Discover / select QNAP folders",8,1510,420,48,discover_qnap,NULL);
+    label(fields,"For network playback the local Hector companion must be running. Credentials stay on your LAN.",8,1572,&lv_font_montserrat_14,muted);
+
     button(setup,"Back",24,530,160,50,show_home,NULL);
     button(setup,"Display check",198,530,190,50,open_display_test,NULL);
     button(setup,"Toggle setup AP",402,530,250,50,on_setup_ap,NULL);
     connect_button=button(setup,"Save & Connect",666,530,334,50,save,NULL);
     hidden(setup,true);
-    keyboard=lv_keyboard_create(screen);
-    lv_obj_set_size(keyboard,1024,285);
-    lv_obj_align(keyboard,LV_ALIGN_BOTTOM_MID,0,0);
-    lv_obj_add_event_cb(keyboard,key_event,LV_EVENT_ALL,NULL);
-    hidden(keyboard,true);
-    ui_heap_checkpoint("settings created");
-    return true;
+    keyboard=lv_keyboard_create(screen);lv_obj_set_size(keyboard,1024,285);lv_obj_align(keyboard,LV_ALIGN_BOTTOM_MID,0,0);lv_obj_add_event_cb(keyboard,key_event,LV_EVENT_ALL,NULL);hidden(keyboard,true);
+    ui_heap_checkpoint("settings created");return true;
 }
+

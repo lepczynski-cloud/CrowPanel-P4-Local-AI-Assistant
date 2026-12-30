@@ -24,13 +24,19 @@ typedef struct {
     char weather_host[16];
     char timezone[80];
     bool wake_enabled;
-    // Current settings_v4 fields; older v1/v2/v3 blobs are migrated in main.c.
+    // Current settings_v5 fields; older v1-v4 blobs are migrated in main.c.
     char weather_city[64], weather_country[3];
+    int camera_brightness, camera_contrast, camera_saturation;
+    bool camera_hflip, camera_vflip;
+    bool music_network_default, music_shuffle;
+    char nas_host[16], nas_share[64], nas_user[64], nas_password[65];
+    char nas_folders[256];
 } settings_t;
 typedef enum { JOB_CHAT, JOB_VOICE, JOB_VISION, JOB_HEALTH, JOB_CONNECT,
  JOB_LIBRARY, JOB_SELECT, JOB_PAUSE, JOB_RESUME, JOB_NEXT, JOB_PREVIOUS,
  JOB_WEATHER, JOB_DASHBOARD, JOB_CLOCK, JOB_YES, JOB_NO, JOB_SD, JOB_CLEAR,
- JOB_SETUP_AP } job_kind_t;
+ JOB_SETUP_AP, JOB_TEST_SPEAKER, JOB_TEST_MIC, JOB_TEST_CAMERA, JOB_TEST_VOICE,
+ JOB_SHUFFLE, JOB_NAS_DISCOVER } job_kind_t;
 typedef struct {job_kind_t kind; char prompt[ASK_MAX]; settings_t cfg;} job_t;
 extern settings_t settings;
 void settings_load(void);
@@ -59,6 +65,10 @@ esp_err_t board_audio_init(void);
 void board_brightness(int percent);
 void board_volume(int percent);
 bool board_audio_ready(void);
+bool board_speaker_test(char *out, size_t cap);
+bool board_microphone_test(char *out, size_t cap, bool playback);
+void board_camera_configure(int brightness, int contrast, int saturation, bool hflip, bool vflip);
+bool board_camera_test(uint8_t *rgb565, size_t bytes, char *out, size_t cap);
 uint8_t *board_record(size_t *size);
 uint8_t *board_record_seconds(size_t *size, unsigned seconds, unsigned *peak);
 bool board_play(const uint8_t *wav, size_t size);
@@ -71,6 +81,7 @@ bool ai_chat(const settings_t *s, const char *question, const uint8_t *jpg, size
 bool ai_transcribe(const settings_t *s, const uint8_t *wav, size_t len, char *out, size_t cap);
 bool ai_transcribe_wake(const settings_t *s, const uint8_t *wav, size_t len, char *out, size_t cap);
 bool ai_speak(const settings_t *s, const char *text);
+const char *ai_last_error(void);
 void ai_clear_history(void);
 
 typedef enum { VIEW_CHAT, VIEW_CARDS, VIEW_PICTURE, VIEW_CLOCK, VIEW_WEATHER } view_kind_t;
@@ -98,9 +109,9 @@ void weather_auto_refresh(const settings_t *s);
 bool weather_time_sync(void);
 void url_encode(const char *src,char *out,size_t cap);
 
-typedef enum { LIB_TRACKS, LIB_PLAYLISTS, LIB_SD } library_kind_t;
+typedef enum { LIB_TRACKS, LIB_PLAYLISTS, LIB_SD, LIB_NAS_FOLDERS } library_kind_t;
 typedef struct { char id[25], title[96], path[256]; } track_t;
-typedef struct { unsigned revision, count, total, offset, position, level; bool active, paused, sd_ready; library_kind_t kind; char title[96], error[120]; char items[MEDIA_MAX][96]; } media_view_t;
+typedef struct { unsigned revision, count, total, offset, position, level; bool active, paused, sd_ready, shuffle; library_kind_t kind; char title[96], error[120]; char items[MEDIA_MAX][96]; } media_view_t;
 void media_init(void);
 void media_read(media_view_t *out);
 bool media_active(void);
@@ -110,4 +121,7 @@ bool media_step(const settings_t *s, int direction);
 bool media_load(const settings_t *s, library_kind_t kind, const char *query, unsigned offset);
 bool media_select(const settings_t *s, unsigned index);
 bool media_first(char *out,size_t cap);
+bool media_folder_at(unsigned index, char *out, size_t cap);
+void media_set_shuffle(bool enabled);
+bool media_shuffle_enabled(void);
 bool media_sd_mount(void);

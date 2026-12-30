@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0
+
+- Restore the practical camera-assistant conversation flow with a dedicated Hector system prompt, local identity/greeting responses, bounded retry, reasoning-field detection and filtering of leaked `<think>`/analysis text before display or speech.
+- Add immediate LocalAI TTS playback for assistant and local device-control replies, with chunked speech, WAV validation, clearer diagnostics and a calm, loyal, non-flirtatious voice profile.
+- Add Settings hardware tests for the three-tone speaker path, PDM microphone plus local playback, SC2336 camera preview and the selected Hector TTS voice.
+- Add persistent camera brightness, contrast, saturation, mirror and vertical-flip controls, including explicit local voice commands and on-demand vision capture.
+- Add direct read-only QNAP SMB access through the optional Hector companion. The panel stores a dedicated NAS address, share, username, password and selected folders locally, then sends them only to the trusted LAN companion.
+- Add QNAP folder discovery, multi-folder Quick Mix selection, network or microSD default source, M3U/M3U8 playlists, queue shuffle and a larger playback view with direct volume controls.
+- Extend the Setup AP form with companion and QNAP configuration while keeping saved passwords out of generated HTML.
+- Keep no-key Open-Meteo weather, anonymous local weather-station fallback, RGB888 display, V1.1 SDIO configuration and app-only updates unchanged.
+
 ## 0.3.2
 
 - Switch the complete EK79007, DPI and LVGL display path from RGB565 to native RGB888 to remove the repeating fabric-like spatial-dither pattern seen on the V1.1 panel.

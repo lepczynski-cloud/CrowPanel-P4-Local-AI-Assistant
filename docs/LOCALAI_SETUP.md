@@ -86,3 +86,21 @@ The panel health screen checks the configured IDs against this list, not actual 
 Use Settings to enter the Wi-Fi network, server private IPv4 and port, token, chat/vision/STT/TTS model IDs, voice ID, volume, brightness and language. Save & Connect. Health shows which configured models are listed. The optional spoken greeting uses TTS on connection. With TTS unavailable, text replies still work.
 
 Do not open the LocalAI port to the public internet.
+
+## 6. Test the complete voice path
+
+After saving the exact model IDs, open **Settings > Hardware tests** and run:
+
+1. **Speaker tones** to verify the I2S output, amplifier and software volume without LocalAI.
+2. **Mic + playback** to record two seconds from the PDM microphone and immediately play it back.
+3. **Hector voice** to request one short TTS phrase from LocalAI and play the returned WAV.
+4. **Camera preview** to capture an SC2336 frame with the current brightness, contrast, saturation and flip settings.
+5. **Health** to verify that the configured model IDs are listed by `/v1/models`.
+
+If Speaker tones works but Hector voice does not, the panel audio hardware is functioning. Check the TTS model ID, voice ID and LocalAI server logs. Hector validates that speech output is a RIFF/WAVE file before playback and reports the HTTP/model error on screen.
+
+## 7. Assistant behavior
+
+Hector sends a system instruction that identifies him as a local virtual assistant. The response pipeline removes `<think>` and analysis blocks, checks `reasoning_content`, retries once when a model returns reasoning without a final answer, and never speaks leaked planning text. Identity, greetings, thanks and device-control commands are handled locally, so they do not depend on the language model.
+
+The default personality is calm, loyal, practical and concise, with occasional understated dry humor. It is deliberately non-flirtatious. Spoken replies require **Speak replies**, a working TTS model and initialized speaker hardware.

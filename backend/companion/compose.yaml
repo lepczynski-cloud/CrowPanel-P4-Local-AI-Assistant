@@ -6,8 +6,8 @@ services:
     environment:
       HECTOR_TOKEN: ${HECTOR_TOKEN:?Generate a private token}
     volumes:
-      - ${MUSIC_DIR:?Set the local or mounted NAS music directory}:/data/music:ro
-      - ${PICTURES_DIR:?Set the local pictures directory}:/data/pictures:ro
+      - ${MUSIC_DIR:-./media/music}:/data/music:ro
+      - ${PICTURES_DIR:-./media/pictures}:/data/pictures:ro
       - ./config:/config:ro
     read_only: true
     tmpfs: [/tmp]

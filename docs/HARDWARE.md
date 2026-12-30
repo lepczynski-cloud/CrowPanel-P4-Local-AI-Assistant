@@ -24,6 +24,17 @@ References:
 - [V1.x AI board reference](https://www.elecrow.com/wiki/P4_7_9_101_AI.html)
 - [ESP-IDF chip revision configuration](https://docs.espressif.com/projects/esp-idf/en/v5.5.4/esp32p4/api-reference/kconfig-reference.html)
 
+## Hardware diagnostics
+
+Open **Settings > Hardware tests** after a successful boot:
+
+- **Speaker tones** plays three locally generated tones and does not require Wi-Fi or LocalAI.
+- **Mic + playback** records two seconds from the PDM microphone, reports the measured level and plays the recording through the speakers.
+- **Camera preview** captures one SC2336 frame and applies the saved brightness, contrast, saturation, mirror and vertical-flip controls.
+- **Hector voice** checks the complete LocalAI TTS path and speaker playback.
+
+Run them in that order. This separates a physical audio fault from a model or network configuration problem. Camera capture remains on demand and is not exposed as a continuous stream.
+
 ## microSD and audio
 
 Use a FAT32 card and insert before power-on. The card is not formatted automatically. See [companion documentation](COMPANION.md) for audio file limitations. The amplifier remains muted while recording; recording and playback are serialized.

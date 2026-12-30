@@ -17,15 +17,34 @@ static int number(const char*s){for(;*s;s++)if(isdigit((unsigned char)*s)){char*
 static bool arg(command_t*c,const char*s,const char*p,command_kind_t k){if(!prefix(s,p))return false;s+=strlen(p);while(*s==' ')s++;c->kind=k;snprintf(c->argument,sizeof c->argument,"%s",s);return true;}
 command_t parse_command(const char*text){char s[384];normalize(text,s,sizeof s);command_t c={0};
  if(IS("yes","tak","confirm","potwierdz")){c.kind=CMD_YES;return c;}if(IS("no","nie","cancel","anuluj")){c.kind=CMD_NO;return c;}
+ if(IS("who are you","what are you","what is your name","what s your name","tell me your name","identify yourself","kim jestes","jak masz na imie","przedstaw sie")||strstr(s,"who are you")||strstr(s,"your name")||strstr(s,"kim jestes")||strstr(s,"jak masz na imie")){c.kind=CMD_IDENTITY;return c;}
+ if(IS("hello","hi","hey","hey hector","hello hector","good morning","good afternoon","good evening","czesc","czesc hector","dzien dobry","witaj")){c.kind=CMD_GREETING;return c;}
+ if(IS("thank you","thanks","thank you hector","dziekuje","dzieki")){c.kind=CMD_THANKS;return c;}
+ if(IS("shuffle on","enable shuffle","random order","play randomly","wlacz losowanie","odtwarzaj losowo")){c.kind=CMD_SHUFFLE_ON;return c;}
+ if(IS("shuffle off","disable shuffle","normal order","wylacz losowanie")){c.kind=CMD_SHUFFLE_OFF;return c;}
  if(IS("mute","mute sound","wycisz","wycisz dzwiek")){c.kind=CMD_MUTE;return c;}
  if(IS("enable wake word","turn on wake word","wlacz wybudzanie")){c.kind=CMD_WAKE_ON;return c;}if(IS("disable wake word","turn off wake word","wylacz wybudzanie")){c.kind=CMD_WAKE_OFF;return c;}
- if(prefix(s,"set")||prefix(s,"ustaw")||prefix(s,"change")||prefix(s,"zmien")){int n=number(s);if(n>=0&&n<=100){if(word(s,"volume")||word(s,"glosnosc")){c.kind=CMD_VOLUME;c.value=n;return c;}if(word(s,"brightness")||word(s,"jasnosc")){c.kind=CMD_BRIGHTNESS;c.value=n<10?10:n;return c;}}}
+ if(prefix(s,"set")||prefix(s,"ustaw")||prefix(s,"change")||prefix(s,"zmien")){int n=number(s);if(n>=0&&n<=100){
+  if((word(s,"camera")||word(s,"kamery")||word(s,"kamera"))&&(word(s,"contrast")||word(s,"kontrast"))){c.kind=CMD_CAMERA_CONTRAST;c.value=n;return c;}
+  if((word(s,"camera")||word(s,"kamery")||word(s,"kamera"))&&(word(s,"saturation")||word(s,"nasycenie"))){c.kind=CMD_CAMERA_SATURATION;c.value=n;return c;}
+  if((word(s,"camera")||word(s,"kamery")||word(s,"kamera"))&&(word(s,"brightness")||word(s,"jasnosc"))){c.kind=CMD_CAMERA_BRIGHTNESS;c.value=n;return c;}
+  if(word(s,"volume")||word(s,"glosnosc")){c.kind=CMD_VOLUME;c.value=n;return c;}
+  if(word(s,"brightness")||word(s,"jasnosc")){c.kind=CMD_BRIGHTNESS;c.value=n<10?10:n;return c;}
+ }}
+ if((word(s,"camera")||word(s,"kamera"))&&(word(s,"mirror")||word(s,"lustrzane")||word(s,"odbicie"))){c.kind=CMD_CAMERA_HFLIP;c.value=(word(s,"off")||word(s,"wylacz"))?0:1;return c;}
+ if((word(s,"camera")||word(s,"kamera"))&&(word(s,"flip")||word(s,"odwroc"))){c.kind=CMD_CAMERA_VFLIP;c.value=(word(s,"off")||word(s,"wylacz"))?0:1;return c;}
+ if((word(s,"camera")||word(s,"kamera"))&&(word(s,"brightness")||word(s,"jasnosc"))&&(word(s,"increase")||word(s,"up")||word(s,"zwieksz")||word(s,"jasniej"))){c.kind=CMD_CAMERA_BRIGHTNESS;c.value=101;return c;}
+ if((word(s,"camera")||word(s,"kamera"))&&(word(s,"brightness")||word(s,"jasnosc"))&&(word(s,"decrease")||word(s,"down")||word(s,"zmniejsz")||word(s,"ciemniej"))){c.kind=CMD_CAMERA_BRIGHTNESS;c.value=-1;return c;}
+ if((word(s,"camera")||word(s,"kamera"))&&(word(s,"contrast")||word(s,"kontrast"))&&(word(s,"increase")||word(s,"up")||word(s,"zwieksz"))){c.kind=CMD_CAMERA_CONTRAST;c.value=101;return c;}
+ if((word(s,"camera")||word(s,"kamera"))&&(word(s,"contrast")||word(s,"kontrast"))&&(word(s,"decrease")||word(s,"down")||word(s,"zmniejsz"))){c.kind=CMD_CAMERA_CONTRAST;c.value=-1;return c;}
+ if((word(s,"camera")||word(s,"kamera"))&&(word(s,"saturation")||word(s,"nasycenie"))&&(word(s,"increase")||word(s,"up")||word(s,"zwieksz"))){c.kind=CMD_CAMERA_SATURATION;c.value=101;return c;}
+ if((word(s,"camera")||word(s,"kamera"))&&(word(s,"saturation")||word(s,"nasycenie"))&&(word(s,"decrease")||word(s,"down")||word(s,"zmniejsz"))){c.kind=CMD_CAMERA_SATURATION;c.value=-1;return c;}
  if(IS("volume up","increase volume","glosniej")){c.kind=CMD_VOLUME;c.value=101;return c;}if(IS("volume down","decrease volume","ciszej")){c.kind=CMD_VOLUME;c.value=-1;return c;}
  if(IS("brightness up","increase brightness","jasniej")){c.kind=CMD_BRIGHTNESS;c.value=101;return c;}if(IS("brightness down","decrease brightness","ciemniej")){c.kind=CMD_BRIGHTNESS;c.value=-1;return c;}
  if(IS("what time is it","show time","show the time","time","ktora godzina","pokaz godzine","jaka jest godzina","show clock")){c.kind=CMD_CLOCK;return c;}
  if(IS("show weather","weather","what is the weather","what is the temperature","what is the temperature outside","show temperature","show greenhouse temperature","what is the greenhouse temperature","jaka jest pogoda","pokaz pogode","jaka jest temperatura","temperatura w szklarni","pokaz temperature")){c.kind=CMD_WEATHER;return c;}
  if(IS("show dashboard","show server dashboard","server status","pokaz dashboard","pokaz serwer","pokaz stan serwera")){c.kind=CMD_DASHBOARD;return c;}
- if(IS("what do you see","look at this","analyze the image","what is this object","co widzisz","co to za przedmiot","spojrz na to")){c.kind=CMD_VISION;return c;}
+ if(IS("what do you see","what can you see","look at this","analyze the image","describe the image","what is this object","co widzisz","co mozesz zobaczyc","opisz obraz","co to za przedmiot","spojrz na to")){c.kind=CMD_VISION;return c;}
  if(arg(&c,s,"show picture",CMD_PICTURE)||arg(&c,s,"show photo",CMD_PICTURE)||arg(&c,s,"show image",CMD_PICTURE)||arg(&c,s,"pokaz zdjecie",CMD_PICTURE)||arg(&c,s,"pokaz obraz",CMD_PICTURE))return c;
  if(IS("pause","pause music","stop music","stop playback","zatrzymaj muzyke","pauza")){c.kind=CMD_PAUSE;return c;}
  if(IS("resume music","resume playback","continue music","wznow muzyke")){c.kind=CMD_RESUME;return c;}

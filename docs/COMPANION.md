@@ -1,51 +1,77 @@
-# Local companion: music, pictures, clock and dashboard
+# Local companion: QNAP music, pictures, clock and dashboard
 
-The optional companion is independent of LocalAI. It uses Python, Pillow and FFmpeg in a separate CPU-only Docker container. It does not need a GPU, an AI model, the public Internet at runtime, or a Qmusic account on the ESP32 itself. It exposes a read-only API to trusted LAN clients. The panel accesses private IPv4 only, on port 8090. The Docker bind address must be the actual private interface. HTTP is not encrypted: use a trusted network and a dedicated token, never forward port 8090 externally.
+The optional companion is independent of LocalAI. It is a small CPU-only Docker service using Python, Pillow, FFmpeg and `smbprotocol`. It does not need a GPU or an AI model. Hector talks to it only over a trusted private LAN on port 8090. The API is read-only and requires a separate companion token. HTTP is not encrypted, so never expose port 8090 to the Internet or an untrusted Wi-Fi network.
 
-## 1. Configure QNAP music and pictures
+## 1. QNAP access
 
-Create a NAS user with read-only permissions to the intended music share and no administrator permissions. Mount the share on the computer running the companion using its OS's SMB client and that user's username and password. Do not store credentials in this repository. For Linux, a CIFS mount with a root-owned credential file outside the repository is recommended. On Windows or macOS connect the SMB share with your OS and use a local folder that Docker Desktop can bind-mount. Some Docker Desktop/WSL setups cannot expose Windows mapped network drives to Linux containers; in that case use a supported host mount, a local synchronized folder, or run the companion on a Linux host with the NAS mounted. Verify that the container's non-root user (65534) can read the files. Do not make a NAS share public as a workaround.
+Create a dedicated QNAP user with read-only access to the intended music share and no administrator permissions. Configure these values in Hector Settings or the Setup AP:
 
-This accesses the same media files, not Qmusic's private database or Favorites. The official Qmusic app signs into Music Station; no verified public playlist API was found. To use playlists, put UTF-8 `.m3u` or `.m3u8` files within the music root, containing paths relative to each playlist's directory. The companion excludes network URLs, absolute paths and paths outside the music root. Example layout:
+- companion private IPv4 and access token;
+- QNAP private IPv4;
+- SMB share name, for example `Multimedia`;
+- dedicated QNAP username and password;
+- optional selected music folders.
 
-```text
-music/
-  Album/01 - Track.mp3
-  Album/02 - Track.flac
-  evening.m3u
-pictures/
-  Mountains.jpg
-```
+The panel sends the SMB credentials only to the companion for the current local request. The companion keeps them in memory long enough to establish the SMB session. It does not write them to disk or logs. LocalAI and weather services never receive them. The credentials remain stored in the panel's NVS, which is not encrypted by this project.
 
-`evening.m3u`:
+A host-mounted music directory remains available as an optional fallback. It is useful when the companion already runs on a machine that mounts the QNAP share. Set `MUSIC_DIR` and `PICTURES_DIR` in `.env`; otherwise the default local folders are empty. Direct SMB access does not require the NAS to be mounted on the Docker host.
 
-```text
-#EXTM3U
-Album/01 - Track.mp3
-Album/02 - Track.flac
-```
+This accesses media files in the SMB share, not the private Qmusic/Music Station database, Favorites or account playlists. No verified public Qmusic playlist API is used.
 
-## 2. Start the optional container
+## 2. Start the companion
 
-Go to `backend/companion`. Copy `.env.example` to `.env` and set your LAN IP, a random token of at least 16 characters, and the two absolute local/mounted directory paths. Generate a token with `python -c "import secrets; print(secrets.token_hex(24))"`. Use absolute paths and quote values containing spaces. Create a readable `config` directory. Run:
+Go to `backend/companion`, copy `.env.example` to `.env`, set the private bind address and generate a random token of at least 16 characters:
 
 ```bash
+python -c "import secrets; print(secrets.token_hex(24))"
 docker compose up --build -d
 ```
 
-Copy the token into Hector Settings, set the companion IPv4 (leave blank if it is the LocalAI host), save, and choose Library > Songs or Playlists. Check Health for LocalAI separately. Restrict access to port 8090 in the host firewall. The companion is read-only, with both media mounts read-only. Secrets, generated dashboard files and `.env` are ignored by Git.
+Example `.env`:
 
-## 3. Music behavior
+```text
+HECTOR_BIND_IP=192.168.1.10
+HECTOR_TOKEN=replace-with-a-long-random-token
+MUSIC_DIR=./media/music
+PICTURES_DIR=./media/pictures
+```
 
-Network playback supports MP3, FLAC, WAV, OGG/Opus, M4A, AAC and WMA as accepted by FFmpeg. The gateway streams signed 16-bit little-endian mono PCM at 16000 Hz and converts on demand. The audio path intentionally prioritizes reliable compatibility with the same microphone clock over hi-fi audio or stereo. Pause/resume restarts from the last whole second, not sample-accurately. The queue holds up to 32 entries; playlists longer than 32 items play the first 32. Catalog pages support up to 5000 recognized files and 32 entries per page. Tracks advance automatically within the queue. Track display uses the filename stem, not ID3 tags. While playing music the wake phrase is suspended, and clicking Talk pauses the music. Select Play or say Resume music to continue. The amplitude display is based on actual PCM level with decorative variation, not a frequency spectrum or BPM estimator.
+Copy the same token into Hector Settings. Leave the companion address empty only when it runs on the same private IPv4 as LocalAI. Restrict TCP port 8090 in the host firewall to your trusted LAN.
 
-microSD is separate and does not need the companion: FAT32, WAV PCM16 at 8-48 kHz, mono/stereo. Place music under `/music`. Files are resampled/mixed to the same 16 kHz output. Up to 32 matching WAV files are listed; card is not formatted by firmware. Power down before removing the card. MP3 on microSD, SD playlists and artwork are not implemented in this version.
+## 3. Select folders and play music
 
-## 4. Pictures and dashboard
+In Settings, save the QNAP address, share and credentials, then choose **Discover / select QNAP folders**. Hector lists folders up to four levels deep. Selecting several folders creates a persistent **Quick Mix**. Leave the selection empty to scan the entire share.
 
-The picture command finds the first matching filename or relative path. Supported formats: JPEG, PNG, BMP, WebP. Pillow resizes and letterboxes to 588 x 294 RGB565, then the panel renders the result with LVGL Canvas. Files never leave the LAN. A gallery list is planned; no arbitrary URLs or directory browsing are exposed.
+The Quick Mix is not a named playlist editor. For named playlists, create standard UTF-8 `.m3u` or `.m3u8` files inside the QNAP share. Entries must be relative to the playlist file and must stay inside the share. Absolute paths, network URLs and path traversal are rejected. Example:
 
-For a generic dashboard, copy `config/dashboard.example.json` to `config/dashboard.json` and populate it with your own trusted exporter. Format:
+```text
+Music/
+  Jazz/01 - Track.mp3
+  Jazz/02 - Track.flac
+  evening.m3u8
+```
+
+`evening.m3u8`:
+
+```text
+#EXTM3U
+Jazz/01 - Track.mp3
+Jazz/02 - Track.flac
+```
+
+Network playback supports MP3, FLAC, WAV, OGG/Opus, M4A, AAC and WMA when FFmpeg can decode them. The companion converts audio on demand to signed 16-bit mono PCM at 16 kHz for the panel. This favors reliable embedded playback over hi-fi stereo. The queue holds up to 32 tracks. Shuffle keeps the selected first track and randomizes the remaining queue.
+
+While music is playing, wake-phrase listening is suspended. Pressing Talk pauses playback. The large player provides previous, play/pause, next, shuffle, volume down and volume up controls.
+
+## 4. microSD
+
+The microSD source is independent of the companion and LocalAI. Use a FAT32 card and place PCM16 WAV files under `/music`. Supported source rates are 8 to 48 kHz, mono or stereo. Files are resampled and mixed to the 16 kHz output path. Up to 32 matching WAV files are listed. MP3 on microSD, SD playlists and album artwork are not implemented in this release. Power down before removing the card.
+
+## 5. Pictures and dashboard
+
+The picture command searches the optional local pictures directory mounted into the companion. Supported formats are JPEG, PNG, BMP and WebP. Pillow resizes and letterboxes the image to 588 x 294. Files stay on the LAN. QNAP picture browsing is not enabled in this release.
+
+For a graphical dashboard, copy `config/dashboard.example.json` to `config/dashboard.json` and populate it with a trusted exporter:
 
 ```json
 {
@@ -57,25 +83,30 @@ For a generic dashboard, copy `config/dashboard.example.json` to `config/dashboa
 }
 ```
 
-`updated_at` is Unix epoch seconds; omit it for static values. The panel displays up to six cards; optional `percent` drives the graphic bar. Example values are illustrative. To populate actual host metrics, install psutil in a local virtual environment and launch the included host exporter on the actual server (not inside the companion container):
+The panel shows up to six cards. `updated_at` is Unix epoch seconds; old data is marked stale. The included `export_host_metrics.py` can write CPU, RAM, disk, uptime and optional NVIDIA GPU values on the host:
 
 ```bash
 python -m venv .metrics-venv
-# Activate the virtual environment appropriate to your OS first.
+# Activate the virtual environment appropriate to your OS.
 python -m pip install psutil
 python export_host_metrics.py --once
-# Or run in a terminal to refresh every 15 seconds:
+# Or keep it running and refresh every 15 seconds:
 python export_host_metrics.py
 ```
 
-The exporter writes CPU, RAM, disk, host uptime and optional NVIDIA GPU/VRAM data. The panel fetches a fresh snapshot when selecting Dashboard or requesting it by voice. Older timestamped data is marked stale; the dashboard is not an embedded browser or Grafana screenshot.
+The companion also exposes a local clock source. Hector periodically synchronizes time when the companion is configured. Weather remains independent and uses Open-Meteo or the anonymous local station endpoint described in [WEATHER.md](WEATHER.md).
 
-The companion also exposes a local clock source. Hector synchronizes after connecting and periodically while idle. It uses the configured POSIX timezone (default Central European time). A clock without a valid time source displays `--:--` rather than guessing; physical RTC use is planned.
+## 6. Local HTTP contract
 
-## Weather
+All endpoints require `Authorization: Bearer <token>`. NAS headers are accepted only for music, playlists and folder discovery. The service never executes commands.
 
-Weather is independent of the companion. Hector shows current conditions and a forecast from Open-Meteo or your optional read-only E-Paper Weather Station. See [weather setup](WEATHER.md). Sensor readings are not displayed.
+- `GET /v1/health`
+- `GET /v1/folders?offset=0`
+- `GET /v1/catalog?kind=music|playlists|pictures&q=...&offset=0`
+- `GET /v1/playlist?id=...`
+- `GET /v1/pcm?id=...&start=0`
+- `GET /v1/picture?id=...`
+- `GET /v1/dashboard`
+- `GET /v1/time`
 
-## Local HTTP contract
-
-All companion endpoints require the bearer token. No endpoint executes commands or accepts a client-supplied path. `GET /v1/catalog?kind=music|playlists|pictures&q=...&offset=0` returns opaque IDs, titles and bounded catalog pages; `GET /v1/playlist?id=...` returns tracks; `GET /v1/pcm?id=...&start=0` streams raw PCM; `GET /v1/picture?id=...` returns exact-size RGB565; `GET /v1/dashboard` returns cards; `GET /v1/time` returns epoch. Direct music authorization is handled by the host mount. For private Qmusic playlists a tested, documented adapter is a future task.
+Catalog entries use opaque IDs. Paths are validated and bounded, directory traversal is rejected, and the companion does not provide write, delete or upload endpoints.

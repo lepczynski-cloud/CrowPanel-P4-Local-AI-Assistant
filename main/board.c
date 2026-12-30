@@ -86,6 +86,8 @@ static SemaphoreHandle_t audio_lock;
 static i2s_chan_handle_t tx, rx;
 static bool backlight_ready = false, audio_ready = false, video_ready = false;
 static atomic_int volume = 55;
+static atomic_int camera_brightness = 50, camera_contrast = 50, camera_saturation = 50;
+static atomic_bool camera_hflip = false, camera_vflip = false;
 
 static esp_err_t backlight_init(void)
 {
@@ -605,19 +607,269 @@ bool board_play(const uint8_t *w, size_t n) {
     board_stream_end();
     return ok;
 }
-uint8_t *board_snapshot(size_t *size){*size=0;if(!video_ready){esp_video_init_csi_config_t csi={.sccb_config={.init_sccb=true,.i2c_config={.port=1,.scl_pin=GPIO_NUM_13,.sda_pin=GPIO_NUM_12},.freq=100000},.reset_pin=-1,.pwdn_pin=-1};esp_video_init_config_t c={.csi=&csi};if(esp_video_init(&c)!=ESP_OK)return NULL;video_ready=true;}
- int fd=open("/dev/video0",O_RDONLY|O_NONBLOCK);if(fd<0)return NULL;uint8_t *result=NULL;void *mem[2]={NULL,NULL};size_t lens[2]={0,0};bool streaming=false;enum v4l2_buf_type type=V4L2_BUF_TYPE_VIDEO_CAPTURE;struct v4l2_format f={.type=type};if(ioctl(fd,VIDIOC_G_FMT,&f)<0)goto done;f.fmt.pix.pixelformat=V4L2_PIX_FMT_RGB565;if(ioctl(fd,VIDIOC_S_FMT,&f)<0||f.fmt.pix.pixelformat!=V4L2_PIX_FMT_RGB565)goto done;unsigned w=f.fmt.pix.width,h=f.fmt.pix.height;if(!w||!h||w>2560||h>1920)goto done;size_t stride=f.fmt.pix.bytesperline;if(stride<w*2)stride=w*2;size_t raw=stride*h;struct v4l2_requestbuffers req={.count=2,.type=type,.memory=V4L2_MEMORY_USERPTR};if(ioctl(fd,VIDIOC_REQBUFS,&req)<0||req.count<2)goto done;
- for(unsigned i=0;i<2;i++){struct v4l2_buffer b={.type=type,.memory=V4L2_MEMORY_USERPTR,.index=i};if(ioctl(fd,VIDIOC_QUERYBUF,&b)<0)goto done;lens[i]=b.length>raw?b.length:raw;mem[i]=heap_caps_aligned_alloc(64,lens[i],MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);if(!mem[i])goto done;b.m.userptr=(unsigned long)mem[i];b.length=lens[i];if(ioctl(fd,VIDIOC_QBUF,&b)<0)goto done;}
- if (ioctl(fd, VIDIOC_STREAMON, &type) < 0) {
-     goto done;
- }
- streaming = true;
- for(int frame=0;frame<6;frame++){struct v4l2_buffer b={.type=type,.memory=V4L2_MEMORY_USERPTR};int ret=-1;for(int tries=0;tries<100;tries++){ret=ioctl(fd,VIDIOC_DQBUF,&b);if(ret==0)break;if(errno!=EAGAIN)break;vTaskDelay(pdMS_TO_TICKS(20));}if(ret<0||b.index>=2)goto done;if(frame<5){if(ioctl(fd,VIDIOC_QBUF,&b)<0)goto done;continue;}if(b.bytesused<raw||lens[b.index]<raw)goto done;
-  // Downscale into a packed, aligned RGB565 buffer (preserve aspect ratio).
-  unsigned ow=(w>640?640:w)&~15u,oh=(unsigned)((uint64_t)h*ow/w)&~15u;if(ow<16||oh<16)goto done;size_t in_cap=0,out_cap=0;jpeg_encode_memory_alloc_cfg_t im={.buffer_direction=JPEG_ENC_ALLOC_INPUT_BUFFER},om={.buffer_direction=JPEG_ENC_ALLOC_OUTPUT_BUFFER};uint16_t *pixels=jpeg_alloc_encoder_mem(ow*oh*2,&im,&in_cap);uint8_t *jpeg=jpeg_alloc_encoder_mem(ow*oh*2,&om,&out_cap);if(!pixels||!jpeg){free(pixels);free(jpeg);goto done;}
-  for(unsigned y=0;y<oh;y++){const uint16_t *row=(const uint16_t*)((uint8_t*)mem[b.index]+(uint64_t)y*h/oh*stride);for(unsigned x=0;x<ow;x++)pixels[y*ow+x]=row[(uint64_t)x*w/ow];}
-  jpeg_encoder_handle_t encoder=NULL;jpeg_encode_engine_cfg_t ec={.timeout_ms=3000};jpeg_encode_cfg_t cfg={.src_type=JPEG_ENCODE_IN_FORMAT_RGB565,.sub_sample=JPEG_DOWN_SAMPLING_YUV422,.image_quality=78,.width=ow,.height=oh};uint32_t actual=0;
-  if(jpeg_new_encoder_engine(&ec,&encoder)==ESP_OK){if(jpeg_encoder_process(encoder,&cfg,(uint8_t*)pixels,ow*oh*2,jpeg,out_cap,&actual)==ESP_OK&&actual>0&&actual<=out_cap){result=jpeg;*size=actual;jpeg=NULL;}jpeg_del_encoder_engine(encoder);}free(pixels);free(jpeg);break;
- }
- done: if(streaming)ioctl(fd,VIDIOC_STREAMOFF,&type);close(fd);free(mem[0]);free(mem[1]);return result;
+static bool camera_init_once(void)
+{
+    if (video_ready) return true;
+    esp_video_init_csi_config_t csi = {
+        .sccb_config = {
+            .init_sccb = true,
+            .i2c_config = {.port = 1, .scl_pin = GPIO_NUM_13, .sda_pin = GPIO_NUM_12},
+            .freq = 100000,
+        },
+        .reset_pin = -1,
+        .pwdn_pin = -1,
+    };
+    esp_video_init_config_t config = {.csi = &csi};
+    if (esp_video_init(&config) != ESP_OK) return false;
+    video_ready = true;
+    return true;
+}
+
+void board_camera_configure(int brightness, int contrast, int saturation, bool hflip, bool vflip)
+{
+    if (brightness < 0) brightness = 0;
+    if (brightness > 100) brightness = 100;
+    if (contrast < 0) contrast = 0;
+    if (contrast > 100) contrast = 100;
+    if (saturation < 0) saturation = 0;
+    if (saturation > 100) saturation = 100;
+    atomic_store(&camera_brightness, brightness);
+    atomic_store(&camera_contrast, contrast);
+    atomic_store(&camera_saturation, saturation);
+    atomic_store(&camera_hflip, hflip);
+    atomic_store(&camera_vflip, vflip);
+}
+
+static bool camera_set_percent(int fd, uint32_t id, int percent)
+{
+    struct v4l2_queryctrl query = {.id = id};
+    if (ioctl(fd, VIDIOC_QUERYCTRL, &query) < 0 || (query.flags & V4L2_CTRL_FLAG_DISABLED)) return false;
+    int64_t span = (int64_t)query.maximum - query.minimum;
+    int value = query.minimum + (int)(span * percent / 100);
+    if (query.step > 1) value = query.minimum + ((value - query.minimum) / query.step) * query.step;
+    struct v4l2_control control = {.id = id, .value = value};
+    return ioctl(fd, VIDIOC_S_CTRL, &control) == 0;
+}
+
+static bool camera_set_bool(int fd, uint32_t id, bool enabled)
+{
+    struct v4l2_queryctrl query = {.id = id};
+    if (ioctl(fd, VIDIOC_QUERYCTRL, &query) < 0 || (query.flags & V4L2_CTRL_FLAG_DISABLED)) return false;
+    struct v4l2_control control = {.id = id, .value = enabled ? 1 : 0};
+    return ioctl(fd, VIDIOC_S_CTRL, &control) == 0;
+}
+
+static unsigned camera_apply_controls(int fd)
+{
+    unsigned applied = 0;
+    if (camera_set_percent(fd, V4L2_CID_BRIGHTNESS, atomic_load(&camera_brightness))) applied++;
+    if (camera_set_percent(fd, V4L2_CID_CONTRAST, atomic_load(&camera_contrast))) applied++;
+    if (camera_set_percent(fd, V4L2_CID_SATURATION, atomic_load(&camera_saturation))) applied++;
+    if (camera_set_bool(fd, V4L2_CID_HFLIP, atomic_load(&camera_hflip))) applied++;
+    if (camera_set_bool(fd, V4L2_CID_VFLIP, atomic_load(&camera_vflip))) applied++;
+    return applied;
+}
+
+static uint16_t *camera_capture_rgb565(unsigned *width, unsigned *height)
+{
+    *width = *height = 0;
+    if (!camera_init_once()) return NULL;
+    int fd = open("/dev/video0", O_RDWR | O_NONBLOCK);
+    if (fd < 0) return NULL;
+    uint16_t *result = NULL;
+    void *mem[2] = {NULL, NULL};
+    size_t lens[2] = {0, 0};
+    bool streaming = false;
+    enum v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    struct v4l2_format format = {.type = type};
+    if (ioctl(fd, VIDIOC_G_FMT, &format) < 0) goto done;
+    format.fmt.pix.pixelformat = V4L2_PIX_FMT_RGB565;
+    if (ioctl(fd, VIDIOC_S_FMT, &format) < 0 || format.fmt.pix.pixelformat != V4L2_PIX_FMT_RGB565) goto done;
+    unsigned w = format.fmt.pix.width, h = format.fmt.pix.height;
+    if (!w || !h || w > 2560 || h > 1920) goto done;
+    size_t stride = format.fmt.pix.bytesperline;
+    if (stride < w * 2U) stride = w * 2U;
+    size_t raw = stride * h;
+    (void)camera_apply_controls(fd);
+    struct v4l2_requestbuffers request = {.count = 2, .type = type, .memory = V4L2_MEMORY_USERPTR};
+    if (ioctl(fd, VIDIOC_REQBUFS, &request) < 0 || request.count < 2) goto done;
+    for (unsigned i = 0; i < 2; ++i) {
+        struct v4l2_buffer buffer = {.type = type, .memory = V4L2_MEMORY_USERPTR, .index = i};
+        if (ioctl(fd, VIDIOC_QUERYBUF, &buffer) < 0) goto done;
+        lens[i] = buffer.length > raw ? buffer.length : raw;
+        mem[i] = heap_caps_aligned_alloc(64, lens[i], MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!mem[i]) goto done;
+        buffer.m.userptr = (unsigned long)mem[i];
+        buffer.length = lens[i];
+        if (ioctl(fd, VIDIOC_QBUF, &buffer) < 0) goto done;
+    }
+    if (ioctl(fd, VIDIOC_STREAMON, &type) < 0) goto done;
+    streaming = true;
+    for (int frame = 0; frame < 6; ++frame) {
+        struct v4l2_buffer buffer = {.type = type, .memory = V4L2_MEMORY_USERPTR};
+        int ret = -1;
+        for (int tries = 0; tries < 100; ++tries) {
+            ret = ioctl(fd, VIDIOC_DQBUF, &buffer);
+            if (ret == 0) break;
+            if (errno != EAGAIN) break;
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+        if (ret < 0 || buffer.index >= 2) goto done;
+        if (frame < 5) {
+            if (ioctl(fd, VIDIOC_QBUF, &buffer) < 0) goto done;
+            continue;
+        }
+        if (buffer.bytesused < raw || lens[buffer.index] < raw) goto done;
+        result = heap_caps_aligned_alloc(64, (size_t)w * h * 2U,
+                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!result) goto done;
+        for (unsigned y = 0; y < h; ++y) {
+            memcpy(result + (size_t)y * w, (uint8_t *)mem[buffer.index] + (size_t)y * stride,
+                   (size_t)w * 2U);
+        }
+        *width = w;
+        *height = h;
+        break;
+    }
+done:
+    if (streaming) ioctl(fd, VIDIOC_STREAMOFF, &type);
+    close(fd);
+    free(mem[0]);
+    free(mem[1]);
+    return result;
+}
+
+bool board_camera_test(uint8_t *rgb565, size_t bytes, char *out, size_t cap)
+{
+    if (!rgb565 || bytes < PIC_BYTES) return false;
+    unsigned w = 0, h = 0;
+    uint16_t *source = camera_capture_rgb565(&w, &h);
+    if (!source) {
+        snprintf(out, cap, "Camera test failed. Check the CSI cable and SC2336 sensor.");
+        return false;
+    }
+    uint16_t *target = (uint16_t *)rgb565;
+    const uint16_t background = 0x0841;
+    for (size_t i = 0; i < (size_t)PIC_W * PIC_H; ++i) target[i] = background;
+    unsigned crop_w = w, crop_h = h, crop_x = 0, crop_y = 0;
+    if ((uint64_t)w * PIC_H > (uint64_t)h * PIC_W) {
+        crop_w = (unsigned)((uint64_t)h * PIC_W / PIC_H);
+        crop_x = (w - crop_w) / 2U;
+    } else {
+        crop_h = (unsigned)((uint64_t)w * PIC_H / PIC_W);
+        crop_y = (h - crop_h) / 2U;
+    }
+    for (unsigned y = 0; y < PIC_H; ++y) {
+        unsigned sy = crop_y + (unsigned)((uint64_t)y * crop_h / PIC_H);
+        for (unsigned x = 0; x < PIC_W; ++x) {
+            unsigned sx = crop_x + (unsigned)((uint64_t)x * crop_w / PIC_W);
+            target[(size_t)y * PIC_W + x] = source[(size_t)sy * w + sx];
+        }
+    }
+    free(source);
+    snprintf(out, cap, "Camera OK: %ux%u frame. Brightness %d, contrast %d, saturation %d.",
+             w, h, atomic_load(&camera_brightness), atomic_load(&camera_contrast),
+             atomic_load(&camera_saturation));
+    return true;
+}
+
+uint8_t *board_snapshot(size_t *size)
+{
+    *size = 0;
+    unsigned w = 0, h = 0;
+    uint16_t *source = camera_capture_rgb565(&w, &h);
+    if (!source) return NULL;
+    unsigned ow = (w > 640 ? 640 : w) & ~15U;
+    unsigned oh = (unsigned)((uint64_t)h * ow / w) & ~15U;
+    if (ow < 16 || oh < 16) { free(source); return NULL; }
+    size_t input_capacity = 0, output_capacity = 0;
+    jpeg_encode_memory_alloc_cfg_t input_cfg = {.buffer_direction = JPEG_ENC_ALLOC_INPUT_BUFFER};
+    jpeg_encode_memory_alloc_cfg_t output_cfg = {.buffer_direction = JPEG_ENC_ALLOC_OUTPUT_BUFFER};
+    uint16_t *pixels = jpeg_alloc_encoder_mem((size_t)ow * oh * 2U, &input_cfg, &input_capacity);
+    uint8_t *jpeg = jpeg_alloc_encoder_mem((size_t)ow * oh * 2U, &output_cfg, &output_capacity);
+    if (!pixels || !jpeg) { free(source); free(pixels); free(jpeg); return NULL; }
+    for (unsigned y = 0; y < oh; ++y) {
+        unsigned sy = (unsigned)((uint64_t)y * h / oh);
+        for (unsigned x = 0; x < ow; ++x) {
+            unsigned sx = (unsigned)((uint64_t)x * w / ow);
+            pixels[(size_t)y * ow + x] = source[(size_t)sy * w + sx];
+        }
+    }
+    free(source);
+    jpeg_encoder_handle_t encoder = NULL;
+    jpeg_encode_engine_cfg_t engine = {.timeout_ms = 3000};
+    jpeg_encode_cfg_t config = {
+        .src_type = JPEG_ENCODE_IN_FORMAT_RGB565,
+        .sub_sample = JPEG_DOWN_SAMPLING_YUV422,
+        .image_quality = 78,
+        .width = ow,
+        .height = oh,
+    };
+    uint32_t actual = 0;
+    uint8_t *result = NULL;
+    if (jpeg_new_encoder_engine(&engine, &encoder) == ESP_OK) {
+        if (jpeg_encoder_process(encoder, &config, (uint8_t *)pixels, (size_t)ow * oh * 2U,
+                                 jpeg, output_capacity, &actual) == ESP_OK && actual > 0 && actual <= output_capacity) {
+            result = jpeg;
+            *size = actual;
+            jpeg = NULL;
+        }
+        jpeg_del_encoder_engine(encoder);
+    }
+    free(pixels);
+    free(jpeg);
+    return result;
+}
+
+static int16_t triangle_sample(uint32_t phase, int amplitude)
+{
+    uint32_t q = phase >> 30;
+    uint32_t x = (phase >> 15) & 0x7fffU;
+    int32_t value = (q == 0 || q == 3) ? (int32_t)x : (int32_t)(0x7fffU - x);
+    value = value * 2 - 0x7fff;
+    return (int16_t)(value * amplitude / 0x7fff);
+}
+
+bool board_speaker_test(char *out, size_t cap)
+{
+    if (!audio_ready) { snprintf(out, cap, "Speaker hardware is not initialized."); return false; }
+    if (!board_stream_begin()) { snprintf(out, cap, "Speaker output could not start."); return false; }
+    int16_t samples[256];
+    const unsigned frequencies[] = {523, 659, 784};
+    bool ok = true;
+    for (unsigned tone = 0; tone < 3 && ok; ++tone) {
+        uint32_t phase = 0;
+        uint32_t step = (uint32_t)(((uint64_t)frequencies[tone] << 32) / RATE);
+        unsigned frames = RATE / 4U;
+        while (frames && ok) {
+            size_t n = frames > 256 ? 256 : frames;
+            for (size_t i = 0; i < n; ++i) { samples[i] = triangle_sample(phase, 5000); phase += step; }
+            ok = board_stream_write(samples, n);
+            frames -= (unsigned)n;
+        }
+        memset(samples, 0, sizeof(samples));
+        unsigned silence = RATE / 20U;
+        while (silence && ok) {
+            size_t n = silence > 256U ? 256U : silence;
+            ok = board_stream_write(samples, n);
+            silence -= (unsigned)n;
+        }
+    }
+    board_stream_end();
+    snprintf(out, cap, ok ? "Speaker test completed. You should hear three clean tones." : "Speaker test failed during playback.");
+    return ok;
+}
+
+bool board_microphone_test(char *out, size_t cap, bool playback)
+{
+    size_t bytes = 0;
+    unsigned energy = 0;
+    uint8_t *wav = board_record_seconds(&bytes, 2, &energy);
+    if (!wav) { snprintf(out, cap, "Microphone test failed. Check PDM audio hardware."); return false; }
+    bool speech = energy >= 120;
+    bool played = !playback || board_play(wav, bytes);
+    free(wav);
+    snprintf(out, cap, "Microphone %s: level %u.%s", speech ? "OK" : "very quiet", energy,
+             playback ? (played ? " Recording played back." : " Playback failed.") : "");
+    return speech && played;
 }
