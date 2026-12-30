@@ -7,7 +7,9 @@
 #include <errno.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <stdatomic.h>
 #include "esp_check.h"
+#include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_ldo_regulator.h"
 #include "esp_lcd_mipi_dsi.h"
@@ -21,7 +23,6 @@
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
 #include "driver/i2s_pdm.h"
-#include <stdatomic.h>
 #include "sdkconfig.h"
 #include "driver/jpeg_encode.h"
 #include "esp_video_init.h"
@@ -29,51 +30,299 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
+
 #if !defined(CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
 #error "DHE04107D V1.1 requires the pre-3.0 ESP32-P4 silicon target"
 #endif
+
 #define W 1024
 #define H 600
+#define LCD_BITS_PER_PIXEL 16
+#define LCD_BACKLIGHT_PWM_GPIO GPIO_NUM_31
+#define LCD_BACKLIGHT_FREQ_HZ 30000
+#define TOUCH_SDA GPIO_NUM_45
+#define TOUCH_SCL GPIO_NUM_46
+#define TOUCH_RST GPIO_NUM_40
+#define TOUCH_INT GPIO_NUM_42
+
 static const char *TAG = "P4-V1.1";
 static i2c_master_bus_handle_t bus;
 static esp_ldo_channel_handle_t ldo, ldo4;
+static esp_lcd_panel_handle_t panel_handle;
+static esp_lcd_panel_io_handle_t dbi_handle;
+static esp_lcd_dsi_bus_handle_t dsi_handle;
+static lv_display_t *display_handle;
+static esp_lcd_panel_io_handle_t touch_io_handle;
+static esp_lcd_touch_handle_t touch_handle;
+static lv_indev_t *touch_indev;
+static esp_lcd_touch_io_gt911_config_t gt911_driver_config;
 static SemaphoreHandle_t audio_lock;
-static i2s_chan_handle_t tx,rx;
-static bool backlight_ready=false, audio_ready=false, video_ready=false;
+static i2s_chan_handle_t tx, rx;
+static bool backlight_ready = false, audio_ready = false, video_ready = false;
 static atomic_int volume = 55;
-void board_brightness(int p){if(!backlight_ready)return;if(p<10)p=10;if(p>100)p=100;ledc_set_duty(LEDC_LOW_SPEED_MODE,LEDC_CHANNEL_0,(1023*p)/100);ledc_update_duty(LEDC_LOW_SPEED_MODE,LEDC_CHANNEL_0);}
-void board_volume(int p) { atomic_store(&volume, p < 0 ? 0 : p > 100 ? 100 : p); }
-bool board_audio_ready(void){return audio_ready;}
-esp_err_t board_display_init(void){
- gpio_set_direction(GPIO_NUM_31,GPIO_MODE_OUTPUT);gpio_set_level(GPIO_NUM_31,0);
- gpio_set_direction(GPIO_NUM_30,GPIO_MODE_OUTPUT);gpio_set_level(GPIO_NUM_30,1);
- i2c_master_bus_config_t i2c={.i2c_port=I2C_NUM_0,.sda_io_num=GPIO_NUM_45,.scl_io_num=GPIO_NUM_46,.clk_source=I2C_CLK_SRC_DEFAULT,.glitch_ignore_cnt=7,.flags.enable_internal_pullup=true};
- ESP_RETURN_ON_ERROR(i2c_new_master_bus(&i2c,&bus),TAG,"I2C");
- // V1.x: LDO3 powers the MIPI PHY; LDO4 supplies the camera/3.3 V domain.
- esp_ldo_channel_config_t pwr = {.chan_id=3, .voltage_mv=2500};
- ESP_RETURN_ON_ERROR(esp_ldo_acquire_channel(&pwr, &ldo), TAG, "MIPI LDO3");
- esp_ldo_channel_config_t pwr4 = {.chan_id=4, .voltage_mv=3300};
- ESP_RETURN_ON_ERROR(esp_ldo_acquire_channel(&pwr4, &ldo4), TAG, "3.3 V LDO4");
- vTaskDelay(pdMS_TO_TICKS(100));
- esp_lcd_dsi_bus_handle_t dsi;esp_lcd_dsi_bus_config_t dsi_cfg=EK79007_PANEL_BUS_DSI_2CH_CONFIG();ESP_RETURN_ON_ERROR(esp_lcd_new_dsi_bus(&dsi_cfg,&dsi),TAG,"DSI");
- esp_lcd_panel_io_handle_t dbi;esp_lcd_dbi_io_config_t dbi_cfg={.virtual_channel=0,.lcd_cmd_bits=8,.lcd_param_bits=8};ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_dbi(dsi,&dbi_cfg,&dbi),TAG,"DBI");
- esp_lcd_dpi_panel_config_t dpi=EK79007_1024_600_PANEL_60HZ_CONFIG(LCD_COLOR_PIXEL_FORMAT_RGB565);dpi.num_fbs=1;
- ek79007_vendor_config_t vendor = {
-     .mipi_config = {
-         .dsi_bus = dsi,
-         .dpi_config = &dpi,
-     },
- };
- esp_lcd_panel_dev_config_t panel_cfg={.reset_gpio_num=-1,.rgb_ele_order=LCD_RGB_ELEMENT_ORDER_RGB,.bits_per_pixel=16,.vendor_config=&vendor};esp_lcd_panel_handle_t panel;ESP_RETURN_ON_ERROR(esp_lcd_new_panel_ek79007(dbi,&panel_cfg,&panel),TAG,"EK79007");ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(panel),TAG,"LCD reset");ESP_RETURN_ON_ERROR(esp_lcd_panel_init(panel),TAG,"LCD init");ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(panel,true),TAG,"LCD on");
- lvgl_port_cfg_t lv_cfg=ESP_LVGL_PORT_INIT_CONFIG();lv_cfg.task_stack=16384;ESP_RETURN_ON_ERROR(lvgl_port_init(&lv_cfg),TAG,"LVGL");
- lvgl_port_display_cfg_t dc={.io_handle=dbi,.panel_handle=panel,.buffer_size=W*60,.double_buffer=true,.hres=W,.vres=H,.color_format=LV_COLOR_FORMAT_RGB565,.flags={.buff_spiram=true}};
- lvgl_port_display_dsi_cfg_t dcfg={0};lv_display_t *disp=lvgl_port_add_disp_dsi(&dc,&dcfg);if(!disp)return ESP_FAIL;
- esp_lcd_panel_io_handle_t tio;esp_lcd_panel_io_i2c_config_t tc=ESP_LCD_TOUCH_IO_I2C_GT911_CONFIG();tc.scl_speed_hz=100000;
- ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_i2c(bus,&tc,&tio),TAG,"touch bus");static esp_lcd_touch_io_gt911_config_t gt;gt.dev_addr=tc.dev_addr;
- esp_lcd_touch_config_t tcfg={.x_max=W,.y_max=H,.rst_gpio_num=GPIO_NUM_40,.int_gpio_num=GPIO_NUM_42,.levels={.reset=0,.interrupt=0},.driver_data=&gt};esp_lcd_touch_handle_t touch;ESP_RETURN_ON_ERROR(esp_lcd_touch_new_i2c_gt911(tio,&tcfg,&touch),TAG,"GT911");
- lvgl_port_touch_cfg_t ltc={.disp=disp,.handle=touch};if(!lvgl_port_add_touch(&ltc))return ESP_FAIL;
- ledc_timer_config_t timer={.speed_mode=LEDC_LOW_SPEED_MODE,.duty_resolution=LEDC_TIMER_10_BIT,.timer_num=LEDC_TIMER_0,.freq_hz=10000,.clk_cfg=LEDC_AUTO_CLK};ESP_RETURN_ON_ERROR(ledc_timer_config(&timer),TAG,"PWM timer");ledc_channel_config_t ch={.gpio_num=31,.speed_mode=LEDC_LOW_SPEED_MODE,.channel=LEDC_CHANNEL_0,.timer_sel=LEDC_TIMER_0,.duty=0};ESP_RETURN_ON_ERROR(ledc_channel_config(&ch),TAG,"PWM");backlight_ready=true;return ESP_OK;
+
+static esp_err_t backlight_init(void)
+{
+    // The verified Elecrow V1.x display code controls only GPIO31.
+    // GPIO29 is left untouched because its optional power-switch path is not
+    // populated consistently across board revisions.
+    const gpio_config_t gpio_cfg = {
+        .pin_bit_mask = (1ULL << LCD_BACKLIGHT_PWM_GPIO),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = false,
+        .pull_down_en = false,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_RETURN_ON_ERROR(gpio_config(&gpio_cfg), TAG, "backlight GPIO");
+    ESP_RETURN_ON_ERROR(gpio_set_level(LCD_BACKLIGHT_PWM_GPIO, 0), TAG, "backlight off");
+
+    const ledc_timer_config_t timer = {
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .duty_resolution = LEDC_TIMER_11_BIT,
+        .timer_num = LEDC_TIMER_0,
+        .freq_hz = LCD_BACKLIGHT_FREQ_HZ,
+        .clk_cfg = LEDC_USE_PLL_DIV_CLK,
+    };
+    ESP_RETURN_ON_ERROR(ledc_timer_config(&timer), TAG, "backlight timer");
+
+    const ledc_channel_config_t channel = {
+        .gpio_num = LCD_BACKLIGHT_PWM_GPIO,
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .channel = LEDC_CHANNEL_0,
+        .intr_type = LEDC_INTR_DISABLE,
+        .timer_sel = LEDC_TIMER_0,
+        .duty = 0,
+        .hpoint = 0,
+    };
+    ESP_RETURN_ON_ERROR(ledc_channel_config(&channel), TAG, "backlight channel");
+    backlight_ready = true;
+    return ESP_OK;
 }
+
+void board_brightness(int percent)
+{
+    if (!backlight_ready) return;
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    uint32_t duty = percent == 0 ? 0U : (uint32_t)percent * 18U + 200U;
+    if (duty > 2047U) duty = 2047U;
+    if (ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty) == ESP_OK) {
+        ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+    }
+}
+
+void board_volume(int percent)
+{
+    atomic_store(&volume, percent < 0 ? 0 : percent > 100 ? 100 : percent);
+}
+
+bool board_audio_ready(void)
+{
+    return audio_ready;
+}
+
+esp_err_t board_display_init(void)
+{
+    ESP_LOGI(TAG, "Display stage 1/5: power and backlight controller");
+
+    // Keep both speaker amplifiers muted during early boot.
+    gpio_set_direction(GPIO_NUM_30, GPIO_MODE_OUTPUT);
+    gpio_set_level(GPIO_NUM_30, 1);
+    ESP_RETURN_ON_ERROR(backlight_init(), TAG, "backlight init");
+    // Illuminate the panel immediately. If a later MIPI or LVGL stage fails,
+    // the screen remains visibly powered instead of looking completely dead.
+    board_brightness(20);
+
+    ESP_LOGI(TAG, "Display stage 2/5: LDO3 2.5 V and LDO4 3.3 V");
+    const esp_ldo_channel_config_t pwr3 = {.chan_id = 3, .voltage_mv = 2500};
+    ESP_RETURN_ON_ERROR(esp_ldo_acquire_channel(&pwr3, &ldo), TAG, "MIPI LDO3");
+    const esp_ldo_channel_config_t pwr4 = {.chan_id = 4, .voltage_mv = 3300};
+    ESP_RETURN_ON_ERROR(esp_ldo_acquire_channel(&pwr4, &ldo4), TAG, "3.3 V LDO4");
+    vTaskDelay(pdMS_TO_TICKS(100));
+
+    ESP_LOGI(TAG, "Display stage 3/5: 2-lane MIPI DSI at 900 Mbps");
+    const esp_lcd_dsi_bus_config_t dsi_cfg = {
+        .bus_id = 0,
+        .num_data_lanes = 2,
+        .phy_clk_src = MIPI_DSI_PHY_CLK_SRC_DEFAULT,
+        .lane_bit_rate_mbps = 900,
+    };
+    ESP_RETURN_ON_ERROR(esp_lcd_new_dsi_bus(&dsi_cfg, &dsi_handle), TAG, "DSI bus");
+
+    const esp_lcd_dbi_io_config_t dbi_cfg = {
+        .virtual_channel = 0,
+        .lcd_cmd_bits = 8,
+        .lcd_param_bits = 8,
+    };
+    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_dbi(dsi_handle, &dbi_cfg, &dbi_handle), TAG, "DBI IO");
+
+    ESP_LOGI(TAG, "Display stage 4/5: EK79007 1024x600 RGB565 at 51 MHz");
+    const esp_lcd_dpi_panel_config_t dpi_cfg = {
+        .dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT,
+        .dpi_clock_freq_mhz = 51,
+        .virtual_channel = 0,
+        .pixel_format = LCD_COLOR_PIXEL_FORMAT_RGB565,
+        .num_fbs = 1,
+        .video_timing = {
+            .h_size = W,
+            .v_size = H,
+            .hsync_back_porch = 160,
+            .hsync_pulse_width = 70,
+            .hsync_front_porch = 160,
+            .vsync_back_porch = 23,
+            .vsync_pulse_width = 10,
+            .vsync_front_porch = 12,
+        },
+        .flags.use_dma2d = true,
+    };
+    const ek79007_vendor_config_t vendor_cfg = {
+        .mipi_config = {
+            .dsi_bus = dsi_handle,
+            .dpi_config = &dpi_cfg,
+        },
+    };
+    const esp_lcd_panel_dev_config_t panel_cfg = {
+        .reset_gpio_num = -1,
+        .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,
+        .bits_per_pixel = LCD_BITS_PER_PIXEL,
+        .vendor_config = (void *)&vendor_cfg,
+    };
+    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_ek79007(dbi_handle, &panel_cfg, &panel_handle), TAG, "EK79007 create");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(panel_handle), TAG, "EK79007 reset");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_init(panel_handle), TAG, "EK79007 init");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(panel_handle, true), TAG, "EK79007 display on");
+
+    ESP_LOGI(TAG, "Display stage 5/5: LVGL recovery-safe DMA buffer");
+    lvgl_port_cfg_t lv_cfg = ESP_LVGL_PORT_INIT_CONFIG();
+    lv_cfg.task_priority = configMAX_PRIORITIES - 4;
+    lv_cfg.task_stack = 16 * 1024;
+    lv_cfg.task_affinity = -1;
+    lv_cfg.task_max_sleep_ms = 10;
+    lv_cfg.timer_period_ms = 5;
+    ESP_RETURN_ON_ERROR(lvgl_port_init(&lv_cfg), TAG, "LVGL port");
+
+    const lvgl_port_display_cfg_t display_cfg = {
+        .io_handle = dbi_handle,
+        .panel_handle = panel_handle,
+        .control_handle = panel_handle,
+        // A 40-line internal DMA buffer is intentionally used for startup
+        // reliability. It avoids making the first visible frame dependent on
+        // PSRAM while still supporting the complete 1024x600 interface.
+        .buffer_size = W * 40,
+        .double_buffer = false,
+        .hres = W,
+        .vres = H,
+        .monochrome = false,
+        .color_format = LV_COLOR_FORMAT_RGB565,
+        .rotation = {
+            .swap_xy = false,
+            .mirror_x = false,
+            .mirror_y = false,
+        },
+        .flags = {
+            .buff_dma = true,
+            .buff_spiram = false,
+            .sw_rotate = false,
+            .swap_bytes = true,
+            .full_refresh = false,
+            .direct_mode = false,
+        },
+    };
+    const lvgl_port_display_dsi_cfg_t dsi_display_cfg = {
+        .flags = {.avoid_tearing = false},
+    };
+    display_handle = lvgl_port_add_disp_dsi(&display_cfg, &dsi_display_cfg);
+    if (!display_handle) return ESP_ERR_NO_MEM;
+    lv_display_set_default(display_handle);
+    ESP_LOGI(TAG, "Display and LVGL ready; waiting for the first rendered frame");
+    return ESP_OK;
+}
+
+static void touch_cleanup(void)
+{
+    // No LVGL input handle exists until lvgl_port_add_touch succeeds.
+    if (touch_handle) {
+        esp_lcd_touch_del(touch_handle);
+        touch_handle = NULL;
+    }
+    if (touch_io_handle) {
+        esp_lcd_panel_io_del(touch_io_handle);
+        touch_io_handle = NULL;
+    }
+}
+
+static esp_err_t touch_try_address(uint8_t address)
+{
+    esp_lcd_panel_io_i2c_config_t io_cfg = ESP_LCD_TOUCH_IO_I2C_GT911_CONFIG();
+    io_cfg.dev_addr = address;
+    io_cfg.scl_speed_hz = 400000;
+
+    esp_err_t err = esp_lcd_new_panel_io_i2c(bus, &io_cfg, &touch_io_handle);
+    if (err != ESP_OK) return err;
+
+    gt911_driver_config.dev_addr = address;
+    const esp_lcd_touch_config_t touch_cfg = {
+        .x_max = W,
+        .y_max = H,
+        .rst_gpio_num = TOUCH_RST,
+        .int_gpio_num = TOUCH_INT,
+        .levels = {.reset = 0, .interrupt = 0},
+        .flags = {.swap_xy = false, .mirror_x = false, .mirror_y = false},
+        .driver_data = &gt911_driver_config,
+    };
+    err = esp_lcd_touch_new_i2c_gt911(touch_io_handle, &touch_cfg, &touch_handle);
+    if (err != ESP_OK) {
+        touch_cleanup();
+        return err;
+    }
+
+
+    const lvgl_port_touch_cfg_t lv_touch_cfg = {
+        .disp = display_handle,
+        .handle = touch_handle,
+    };
+    touch_indev = lvgl_port_add_touch(&lv_touch_cfg);
+    if (!touch_indev) {
+        touch_cleanup();
+        return ESP_FAIL;
+    }
+    ESP_LOGI(TAG, "GT911 touch ready at I2C address 0x%02X", address);
+    return ESP_OK;
+}
+
+esp_err_t board_touch_init(void)
+{
+    if (!display_handle) return ESP_ERR_INVALID_STATE;
+    if (touch_indev) return ESP_OK;
+
+    if (!bus) {
+        const i2c_master_bus_config_t i2c_cfg = {
+            .i2c_port = I2C_NUM_0,
+            .sda_io_num = TOUCH_SDA,
+            .scl_io_num = TOUCH_SCL,
+            .clk_source = I2C_CLK_SRC_DEFAULT,
+            .glitch_ignore_cnt = 7,
+            .flags.enable_internal_pullup = true,
+        };
+        ESP_RETURN_ON_ERROR(i2c_new_master_bus(&i2c_cfg, &bus), TAG, "touch I2C bus");
+    }
+
+    esp_err_t err = touch_try_address(ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS);
+    if (err == ESP_OK) return ESP_OK;
+    ESP_LOGW(TAG, "GT911 did not initialize at 0x%02X: %s; trying 0x%02X",
+             ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS, esp_err_to_name(err),
+             ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS_BACKUP);
+    touch_cleanup();
+    vTaskDelay(pdMS_TO_TICKS(30));
+
+    err = touch_try_address(ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS_BACKUP);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "GT911 unavailable at both supported addresses: %s", esp_err_to_name(err));
+        touch_cleanup();
+    }
+    return err;
+}
+
 // DHE04107D V1.1: separate PDM RX (I2S0) and NS4168 TX (I2S1).
 // GPIO30 is active low. Keep the amplifier muted except during playback.
 esp_err_t board_audio_init(void) {

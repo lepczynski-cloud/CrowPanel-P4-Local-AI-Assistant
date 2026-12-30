@@ -18,6 +18,7 @@
 #include "esp_random.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_app_desc.h"
 settings_t settings;
 static QueueHandle_t jobs;
 static SemaphoreHandle_t state_mutex,config_mutex;
@@ -173,44 +174,97 @@ static void worker(void*a){(void)a;job_t j;char*answer=malloc(ANSWER_MAX);if(!an
  }}
 void app_main(void)
 {
-    ESP_LOGI(TAG, "Hector boot: DHE04107D PCB V1.1");
-    esp_err_t e = nvs_flash_init();
+    const esp_app_desc_t *app = esp_app_get_description();
+    ESP_LOGI(TAG, "============================================================");
+    ESP_LOGI(TAG, "Hector %s boot: DHE04107D PCB V1.1, ESP32-P4 pre-v3 silicon", app->version);
+    ESP_LOGI(TAG, "Stage 1/7: initialize the display before optional peripherals");
+
+    esp_err_t e = board_display_init();
     if (e != ESP_OK) {
-        ESP_LOGE(TAG, "NVS init failed: %s; not erasing stored credentials automatically", esp_err_to_name(e));
+        ESP_LOGE(TAG, "FATAL stage 1/7: display initialization failed: %s", esp_err_to_name(e));
+        ESP_LOGE(TAG, "The panel cannot show diagnostics. Capture this UART log after RESET.");
         return;
     }
+
+    // Follow Elecrow's proven P4 order: initialize the panel, enable the
+    // backlight independently, then build the LVGL interface. A UI or touch
+    // failure must never leave the backlight permanently disabled.
+    board_brightness(25);
+    vTaskDelay(pdMS_TO_TICKS(120));
+    ESP_LOGI(TAG, "Stage 2/7: backlight enabled at recovery brightness");
+
+    if (!ui_boot_splash("Display online. Preparing local storage...")) {
+        board_brightness(100);
+        ESP_LOGE(TAG, "FATAL stage 2/7: first LVGL screen could not be created");
+        ESP_LOGE(TAG, "Backlight remains enabled so a panel-power fault is visible.");
+        return;
+    }
+    // The LVGL port owns the flush task. Give it enough time to render the
+    // lightweight splash before increasing the brightness.
+    vTaskDelay(pdMS_TO_TICKS(400));
+    board_brightness(80);
+    ESP_LOGI(TAG, "Stage 2/7: startup screen queued and backlight raised to 80 percent");
+
+    ui_boot_status("Loading local settings...");
+    ESP_LOGI(TAG, "Stage 3/7: initialize NVS and application resources");
+    e = nvs_flash_init();
+    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGW(TAG, "NVS needs recovery: %s", esp_err_to_name(e));
+        e = nvs_flash_erase();
+        if (e == ESP_OK) e = nvs_flash_init();
+    }
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "NVS unavailable: %s. Continuing with safe defaults.", esp_err_to_name(e));
+    }
+
     state_mutex = xSemaphoreCreateMutex();
     config_mutex = xSemaphoreCreateMutex();
     jobs = xQueueCreate(1, sizeof(job_t));
     if (!state_mutex || !config_mutex || !jobs) {
-        ESP_LOGE(TAG, "Unable to allocate startup resources");
+        ui_boot_status("Startup memory allocation failed. See UART log.");
+        ESP_LOGE(TAG, "FATAL stage 3/7: unable to allocate startup resources");
         return;
     }
+
     settings_load();
     visual_init();
     media_init();
-    ESP_LOGI(TAG, "Initializing display and touch");
-    e = board_display_init();
-    if (e != ESP_OK) {
-        ESP_LOGE(TAG, "Display/touch initialization failed: %s; stopping without reboot loop", esp_err_to_name(e));
+
+    ui_boot_status("Building the Hector interface...");
+    ESP_LOGI(TAG, "Stage 4/7: create the full user interface");
+    if (!ui_init()) {
+        ESP_LOGE(TAG, "FATAL stage 4/7: UI creation failed");
         return;
     }
     board_brightness(settings.brightness);
-    ESP_LOGI(TAG, "Display ready; initializing audio");
-    if (board_audio_init() != ESP_OK) {
-        ESP_LOGW(TAG, "Audio unavailable, continuing with touch UI");
+    ESP_LOGI(TAG, "Stage 4/7 complete: UI visible at brightness %d", settings.brightness);
+
+    ESP_LOGI(TAG, "Stage 5/7: initialize GT911 touch independently");
+    e = board_touch_init();
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "Touch unavailable: %s. Display remains active.", esp_err_to_name(e));
+        report("TOUCH OFFLINE", "The screen is running, but GT911 touch did not initialize. See UART log.", false);
+    }
+
+    ESP_LOGI(TAG, "Stage 6/7: initialize optional audio and microSD");
+    e = board_audio_init();
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "Audio unavailable: %s. Continuing with the graphical interface.", esp_err_to_name(e));
     }
     board_volume(settings.volume);
-    ESP_LOGI(TAG, "Checking microSD");
-    media_sd_mount();
-    ESP_LOGI(TAG, "Creating user interface");
-    ui_init();
+    if (!media_sd_mount()) {
+        ESP_LOGI(TAG, "microSD not mounted; continuing without local SD media");
+    }
+
+    ESP_LOGI(TAG, "Stage 7/7: start assistant worker and optional network connection");
     if (xTaskCreate(worker, "hector", 20480, NULL, 5, NULL) != pdPASS) {
         report("ERROR", "Could not create assistant worker.", false);
-        ESP_LOGE(TAG, "Could not create assistant worker");
+        ESP_LOGE(TAG, "FATAL stage 7/7: could not create assistant worker");
         return;
     }
-    ESP_LOGI(TAG, "Hector UI ready");
+
+    ESP_LOGI(TAG, "Hector UI ready. Display, touch, audio and network failures are now isolated.");
+    ESP_LOGI(TAG, "============================================================");
     if (settings_valid(&settings)) {
         submit(JOB_CONNECT, NULL);
     } else {

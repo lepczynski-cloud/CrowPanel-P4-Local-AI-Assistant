@@ -6,7 +6,7 @@ A private, voice-first desktop assistant for the **Elecrow ESP32 P4-Advance HMI 
 
 ![Illustrative preview of the Hector interface](web/assets/panel-preview.svg)
 
-**Version 0.2.5 is a development preview.** For PCB V1.1 (DHE04107D, pre-3.0 P4 silicon) only. Physical hardware and browser flashing are not yet verified. Check [hardware and USB installation notes](docs/HARDWARE.md) before flashing.
+**Version 0.2.6 is a development preview for PCB V1.1 (DHE04107D, pre-3.0 P4 silicon) only.** Browser flashing has been verified on an ESP32-P4 silicon v1.3 device. The display, touch, audio, camera and microSD paths still require physical hardware validation. Check [hardware and USB installation notes](docs/HARDWARE.md) before flashing.
 
 ## What Hector does
 

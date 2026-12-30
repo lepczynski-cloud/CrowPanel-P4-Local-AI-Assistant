@@ -31,7 +31,7 @@ Use a FAT32 card and insert before power-on. The card is not formatted automatic
 Connect the UART0 data USB port, provide adequate power, then enter bootloader mode (hold BOOT, press and release RESET, release BOOT). Keep the matching vendor recovery image and back up your original 16 MB P4 flash before installing. The backup may contain private credentials; store it locally.
 
 - **Factory installation:** desktop Chrome or Edge, confirm PCB V1.1 and SKU, choose Factory. The installer writes bootloader, partition table and app at their individual addresses. Full-chip erase is optional; leave it off for an already erased panel. Wait for the explicit MD5 verification result, then press RESET without BOOT. A merged image at 0x0 and individual recovery files are also available for download. This is required for the first V1.1 Hector installation, even if an earlier Hector version was installed.
-- **Update:** use only after initial installation of the V1.1 Hector factory image (0.2.4 or newer) with the identical partition layout. The existing partition table is checked before the application is written at 0x10000; NVS is not overwritten. Do not select erase.
+- **Update:** use only after a successful V1.1 Hector factory installation with the identical partition layout. The existing partition table is checked before the application is written at 0x10000; NVS is not overwritten. Do not select erase.
 - The C6 wireless firmware is separate; do not overwrite it. Use the matching Elecrow recovery instructions for V1.1 if needed.
 
 Use the installer controls only when valid firmware is available. See the [project README](../README.md) for backend and device configuration.

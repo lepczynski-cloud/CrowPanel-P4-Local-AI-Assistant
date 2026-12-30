@@ -10,6 +10,7 @@
 
 // A persistent music dock sits below the assistant and context cards.
 static lv_obj_t *screen,*home,*setup,*keyboard,*fields,*status,*result,*ring,*core,*context,*chatbox,*visualbox,*musicbox,*musiclist,*context_title,*clock_label,*timer_label,*wake_label,*music_title,*music_status,*music_toggle_label,*list_info,*yesbtn,*nobtn,*talkbtn,*visionbtn,*music_toggle,*connect_button,*volume_slider,*brightness_slider,*speak_switch,*lang_switch,*wake_switch,*form_info,*canvas,*bigclock,*bars[10];
+static lv_obj_t *boot_status;
 static lv_obj_t *inputs[17],*timezone_input,*weather_city_input,*weather_country_input,*location_button;
 static uint8_t *image_buffer;
 static bool music_open=false,setup_open=false,location_edit=false;
@@ -22,6 +23,47 @@ static void style(lv_obj_t*o,uint32_t c,int radius){lv_obj_set_style_bg_color(o,
 static lv_obj_t *panel_at(lv_obj_t*p,int x,int y,int w,int h,uint32_t color,int r){lv_obj_t*o=lv_obj_create(p);style(o,color,r);lv_obj_set_pos(o,x,y);lv_obj_set_size(o,w,h);return o;}
 static lv_obj_t *label(lv_obj_t*p,const char*t,int x,int y,const lv_font_t*f,uint32_t c){lv_obj_t*l=lv_label_create(p);lv_label_set_text(l,t);lv_obj_set_pos(l,x,y);lv_obj_set_style_text_color(l,col(c),0);lv_obj_set_style_text_font(l,f,0);return l;}
 static void update_label(lv_obj_t*l,const char*t){if(strcmp(lv_label_get_text(l),t))lv_label_set_text(l,t);}
+bool ui_boot_splash(const char *message)
+{
+    if (!lvgl_port_lock(0)) return false;
+    screen = lv_screen_active();
+    lv_obj_clean(screen);
+
+    // Deliberately bright startup screen. It is visually distinct from a
+    // powered-off backlight and remains lightweight enough for the first frame.
+    style(screen, 0x0b3651, 0);
+    lv_obj_t *card = panel_at(screen, 232, 96, 560, 408, 0xeaf4ff, 30);
+    lv_obj_t *halo = panel_at(card, 200, 46, 160, 160, 0x173b52, LV_RADIUS_CIRCLE);
+    lv_obj_t *core_logo = panel_at(halo, 40, 40, 80, 80, accent, LV_RADIUS_CIRCLE);
+    lv_obj_t *h = label(core_logo, "H", 0, 7, &lv_font_montserrat_48, bg);
+    lv_obj_set_width(h, 80);
+    lv_obj_set_style_text_align(h, LV_TEXT_ALIGN_CENTER, 0);
+
+    lv_obj_t *title = label(card, "HECTOR", 0, 230, &lv_font_montserrat_36, bg);
+    lv_obj_set_width(title, 560);
+    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_t *subtitle = label(card, "LOCAL DESK AI / P4 V1.1", 0, 279,
+                               &lv_font_montserrat_14, 0x43627a);
+    lv_obj_set_width(subtitle, 560);
+    lv_obj_set_style_text_align(subtitle, LV_TEXT_ALIGN_CENTER, 0);
+    boot_status = label(card, message ? message : "Starting display...", 35, 340,
+                        &lv_font_montserrat_14, 0x0a746d);
+    lv_obj_set_width(boot_status, 490);
+    lv_obj_set_style_text_align(boot_status, LV_TEXT_ALIGN_CENTER, 0);
+
+    // Let the dedicated LVGL task perform the first flush after the mutex is
+    // released. Calling lv_refr_now() while holding the port lock can block
+    // startup if the first DSI transfer callback is delayed.
+    lv_obj_invalidate(screen);
+    lvgl_port_unlock();
+    return true;
+}
+void ui_boot_status(const char *message){
+ if(!boot_status||!message)return;
+ if(!lvgl_port_lock(1000))return;
+ update_label(boot_status,message);lv_obj_invalidate(boot_status);
+ lvgl_port_unlock();
+}
 static void label_limit(lv_obj_t*l,int width){lv_obj_set_width(l,width);lv_label_set_long_mode(l,LV_LABEL_LONG_DOT);}
 static lv_obj_t *button(lv_obj_t*p,const char*t,int x,int y,int w,int h,lv_event_cb_t cb,void*d){lv_obj_t*b=lv_button_create(p);style(b,raised,13);lv_obj_set_pos(b,x,y);lv_obj_set_size(b,w,h);lv_obj_set_style_bg_color(b,col(0x2d4d69),LV_STATE_PRESSED);lv_obj_set_style_bg_opa(b,LV_OPA_50,LV_STATE_DISABLED);lv_obj_t*l=lv_label_create(b);lv_label_set_text(l,t);lv_obj_set_style_text_font(l,&lv_font_montserrat_20,0);lv_obj_set_style_text_color(l,col(ink),0);lv_obj_center(l);if(cb)lv_obj_add_event_cb(b,cb,LV_EVENT_CLICKED,d);return b;}
 static void hidden(lv_obj_t*o,bool hide){if(hide)lv_obj_add_flag(o,LV_OBJ_FLAG_HIDDEN);else lv_obj_remove_flag(o,LV_OBJ_FLAG_HIDDEN);}
@@ -105,7 +147,7 @@ static void render_library(const media_view_t*m){lv_obj_clean(musiclist);char in
 static void timer_cb(lv_timer_t*t){(void)t;char s[64];static char a[ANSWER_MAX];bool b;state_read(s,a,&b);if(strcmp(s,prev_status)){lv_label_set_text(status,s);strcpy(prev_status,s);uint32_t color=!strcmp(s,"ERROR")||!strcmp(s,"OFFLINE")?amber:!strcmp(s,"LISTENING")||!strcmp(s,"CAMERA ACTIVE")?amber:accent;lv_obj_set_style_text_color(status,col(color),0);lv_obj_set_style_border_color(ring,col(color),0);}if(strcmp(a,prev_answer)){lv_label_set_text(result,a);strcpy(prev_answer,a);lv_obj_scroll_to_y(lv_obj_get_parent(result),0,LV_ANIM_OFF);}bool pending=confirmation_pending();hidden(yesbtn,!pending);hidden(nobtn,!pending);disabled(yesbtn,b);disabled(nobtn,b);disabled(talkbtn,b);disabled(visionbtn,b);disabled(connect_button,b);
  static media_view_t m;media_read(&m);if(m.revision!=previous_media){previous_media=m.revision;render_library(&m);}update_label(music_title,m.title[0]?m.title:"No track selected");char stat[156];if(m.error[0])snprintf(stat,sizeof stat,"%s",m.error);else snprintf(stat,sizeof stat,"%s  |  %02u:%02u%s",m.active?"PLAYING":m.paused?"PAUSED":"STOPPED",m.position/60,m.position%60,m.sd_ready?"  |  SD ready":"");update_label(music_status,stat);update_label(lv_obj_get_child(music_toggle,0),m.active?"Pause":"Play");for(int i=0;i<10;i++){unsigned amplitude=m.active?(m.level*(unsigned)(6+(i*7+(unsigned)(esp_timer_get_time()/120000))%5))/10:0;lv_bar_set_value(bars[i],amplitude>100?100:amplitude,LV_ANIM_OFF);}settings_t cfg;settings_get(&cfg);char wake[100];snprintf(wake,sizeof wake,"%s",m.active?"WAKE OFF DURING MUSIC":setup_open?"MIC DISABLED IN SETTINGS":b?"WAKE SUSPENDED":cfg.wake_enabled?"WAKE MODE ENABLED":"PUSH TO TALK");update_label(wake_label,wake);
  visual_t v;visual_read(&v,image_buffer,previous_visual);if(v.revision!=previous_visual){previous_visual=v.revision;render_visual(&v);}if(pending){if(music_open){music_open=false;display_context();}if(last_kind!=VIEW_CHAT){last_kind=VIEW_CHAT;display_context();}}char clock[20],timer[32];clock_text(clock,sizeof clock);timer_text(timer,sizeof timer);update_label(clock_label,clock);update_label(timer_label,timer);if(bigclock)update_label(bigclock,clock);}
-void ui_init(void){if(!lvgl_port_lock(0))return;screen=lv_screen_active();style(screen,bg,0);home=panel_at(screen,0,0,1024,600,bg,0);image_buffer=heap_caps_aligned_alloc(64,PIC_BYTES,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+bool ui_init(void){if(!lvgl_port_lock(0))return false;screen=lv_screen_active();lv_obj_clean(screen);boot_status=NULL;style(screen,bg,0);home=panel_at(screen,0,0,1024,600,bg,0);image_buffer=heap_caps_aligned_alloc(64,PIC_BYTES,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
  label(home,"HECTOR",26,16,&lv_font_montserrat_36,ink);label(home,"LOCAL DESK AI PRO",28,58,&lv_font_montserrat_14,muted);clock_label=label(home,"--:--",243,17,&lv_font_montserrat_36,accent);timer_label=label(home,"No timer",245,58,&lv_font_montserrat_14,muted);label_limit(timer_label,164);button(home,"Clock",405,23,126,48,on_job,(void*)JOB_CLOCK);button(home,"Weather",539,23,138,48,on_job,(void*)JOB_WEATHER);button(home,"Dashboard",685,23,150,48,on_job,(void*)JOB_DASHBOARD);button(home,"Settings",843,23,157,48,show_settings,NULL);
  lv_obj_t*left=panel_at(home,24,90,322,366,panel,22);label(left,"VOICE ASSISTANT",20,15,&lv_font_montserrat_14,muted);ring=panel_at(left,76,43,170,170,bg,LV_RADIUS_CIRCLE);lv_obj_set_style_border_width(ring,3,0);lv_obj_set_style_border_color(ring,col(accent),0);lv_obj_t*r2=panel_at(ring,12,12,140,140,raised,LV_RADIUS_CIRCLE);lv_obj_set_style_border_width(r2,1,0);lv_obj_set_style_border_color(r2,col(0x35687c),0);core=panel_at(r2,25,25,90,90,0x21435a,LV_RADIUS_CIRCLE);lv_obj_t*l=label(core,"H",0,0,&lv_font_montserrat_36,accent);lv_obj_center(l);status=label(left,"BOOT",14,219,&lv_font_montserrat_20,accent);lv_obj_set_width(status,294);lv_obj_set_style_text_align(status,LV_TEXT_ALIGN_CENTER,0);wake_label=label(left,"PUSH TO TALK",14,249,&lv_font_montserrat_14,muted);lv_obj_set_width(wake_label,294);lv_obj_set_style_text_align(wake_label,LV_TEXT_ALIGN_CENTER,0);talkbtn=button(left,"Talk to Hector",16,279,290,48,on_job,(void*)JOB_VOICE);lv_obj_set_style_bg_color(talkbtn,col(0x17606b),0);visionbtn=button(left,"Camera",16,333,141,29,on_job,(void*)JOB_VISION);button(left,"Health",165,333,141,29,on_job,(void*)JOB_HEALTH);
  context=panel_at(home,362,90,638,366,panel,22);context_title=label(context,"CONVERSATION",23,16,&lv_font_montserrat_14,accent);location_button=button(context,"Location",387,8,126,36,show_location,NULL);hidden(location_button,true);button(context,"Clear",523,8,90,36,on_job,(void*)JOB_CLEAR);
@@ -118,4 +160,4 @@ void ui_init(void){if(!lvgl_port_lock(0))return;screen=lv_screen_active();style(
  setup=panel_at(screen,0,0,1024,600,bg,0);label(setup,"HECTOR / SETTINGS",24,15,&lv_font_montserrat_28,ink);form_info=label(setup,"",24,57,&lv_font_montserrat_14,muted);lv_obj_set_width(form_info,976);fields=panel_at(setup,24,89,976,425,panel,12);lv_obj_add_flag(fields,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_scroll_dir(fields,LV_DIR_VER);lv_obj_set_style_pad_all(fields,12,0);
  const char*fn[]={"Wi-Fi SSID","Wi-Fi password","LocalAI IPv4 (optional for weather)","Port","LocalAI API token (optional)","Chat model ID","Vision model ID","STT model ID","TTS model ID","Voice ID","Wake phrase (default Hey Hector)","Companion IPv4 (blank = LocalAI host)","Companion token (port 8090)","Weather station IPv4 (port 80)","Weather username (optional)","Weather password (optional)","Weather bearer token (optional)","Time zone (POSIX)","Weather city or postal code","Weather country (PL, DE, blank = any)"};int limits[]={32,64,15,5,127,95,95,95,95,63,47,15,127,15,32,64,127,79,63,2};for(int i=0;i<20;i++){lv_obj_t*t=field(fields,fn[i],i%2?480:8,(i/2)*76,limits[i],i==1||i==4||i==12||i==15||i==16);if(i==17)timezone_input=t;else if(i==18)weather_city_input=t;else if(i==19)weather_country_input=t;else inputs[i]=t;}
  label(fields,"Volume",8,766,&lv_font_montserrat_14,muted);volume_slider=lv_slider_create(fields);lv_obj_set_pos(volume_slider,8,797);lv_obj_set_width(volume_slider,420);lv_slider_set_range(volume_slider,0,100);label(fields,"Brightness",480,766,&lv_font_montserrat_14,muted);brightness_slider=lv_slider_create(fields);lv_obj_set_pos(brightness_slider,480,797);lv_obj_set_width(brightness_slider,420);lv_slider_set_range(brightness_slider,10,100);label(fields,"Speak replies",8,841,&lv_font_montserrat_20,ink);speak_switch=lv_switch_create(fields);lv_obj_set_pos(speak_switch,210,839);label(fields,"Polish STT / replies",480,841,&lv_font_montserrat_20,ink);lang_switch=lv_switch_create(fields);lv_obj_set_pos(lang_switch,746,839);label(fields,"Enable wake phrase",8,895,&lv_font_montserrat_20,ink);wake_switch=lv_switch_create(fields);lv_obj_set_pos(wake_switch,250,893);label(fields,"Off while playing music or in Settings",480,900,&lv_font_montserrat_14,muted);
- button(setup,"Back",24,530,160,50,show_home,NULL);connect_button=button(setup,"Save & Connect",745,530,255,50,save,NULL);hidden(setup,true);keyboard=lv_keyboard_create(screen);lv_obj_set_size(keyboard,1024,285);lv_obj_align(keyboard,LV_ALIGN_BOTTOM_MID,0,0);lv_obj_add_event_cb(keyboard,key_event,LV_EVENT_ALL,NULL);hidden(keyboard,true);lv_timer_create(timer_cb,150,NULL);lvgl_port_unlock();}
+ button(setup,"Back",24,530,160,50,show_home,NULL);connect_button=button(setup,"Save & Connect",745,530,255,50,save,NULL);hidden(setup,true);keyboard=lv_keyboard_create(screen);lv_obj_set_size(keyboard,1024,285);lv_obj_align(keyboard,LV_ALIGN_BOTTOM_MID,0,0);lv_obj_add_event_cb(keyboard,key_event,LV_EVENT_ALL,NULL);hidden(keyboard,true);lv_timer_create(timer_cb,150,NULL);lv_obj_invalidate(screen);lvgl_port_unlock();return true;}
