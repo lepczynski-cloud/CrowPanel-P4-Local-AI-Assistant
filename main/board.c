@@ -162,7 +162,7 @@ esp_err_t board_display_init(void)
         .dpi_clock_freq_mhz = 51,
         .virtual_channel = 0,
         .pixel_format = LCD_COLOR_PIXEL_FORMAT_RGB565,
-        .num_fbs = 1,
+        .num_fbs = 2,
         .video_timing = {
             .h_size = W,
             .v_size = H,
@@ -173,7 +173,7 @@ esp_err_t board_display_init(void)
             .vsync_pulse_width = 10,
             .vsync_front_porch = 12,
         },
-        .flags.use_dma2d = true,
+        .flags.use_dma2d = false,
     };
     const ek79007_vendor_config_t vendor_cfg = {
         .mipi_config = {
@@ -200,7 +200,7 @@ esp_err_t board_display_init(void)
              (unsigned)heap_caps_get_largest_free_block(dma_caps),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
 
-    ESP_LOGI(TAG, "Display stage 5/5: LVGL recovery-safe DMA buffer");
+    ESP_LOGI(TAG, "Display stage 5/5: native RGB565 LE, double DPI framebuffer, synchronized direct rendering");
     lvgl_port_cfg_t lv_cfg = ESP_LVGL_PORT_INIT_CONFIG();
     lv_cfg.task_priority = configMAX_PRIORITIES - 4;
     lv_cfg.task_stack = 16 * 1024;
@@ -213,11 +213,13 @@ esp_err_t board_display_init(void)
         .io_handle = dbi_handle,
         .panel_handle = panel_handle,
         .control_handle = panel_handle,
-        // A 40-line internal DMA buffer is intentionally used for startup
-        // reliability. It avoids making the first visible frame dependent on
-        // PSRAM while still supporting the complete 1024x600 interface.
-        .buffer_size = W * 40,
-        .double_buffer = false,
+        // The P4 scans native little-endian RGB565 directly from the two
+        // DPI framebuffers. The port obtains both from the LCD driver when
+        // avoid_tearing is enabled. Size is in pixels, not bytes.
+        // Never byte-swap the retained DIRECT buffers: LVGL copies changed
+        // regions between them to keep subsequent frames consistent.
+        .buffer_size = W * H,
+        .double_buffer = true,
         .hres = W,
         .vres = H,
         .monochrome = false,
@@ -228,21 +230,21 @@ esp_err_t board_display_init(void)
             .mirror_y = false,
         },
         .flags = {
-            .buff_dma = true,
-            .buff_spiram = false,
+            .buff_dma = false,
+            .buff_spiram = true,
             .sw_rotate = false,
-            .swap_bytes = true,
+            .swap_bytes = false,
             .full_refresh = false,
-            .direct_mode = false,
+            .direct_mode = true,
         },
     };
     const lvgl_port_display_dsi_cfg_t dsi_display_cfg = {
-        .flags = {.avoid_tearing = false},
+        .flags = {.avoid_tearing = true},
     };
     display_handle = lvgl_port_add_disp_dsi(&display_cfg, &dsi_display_cfg);
     if (!display_handle) return ESP_ERR_NO_MEM;
     lv_display_set_default(display_handle);
-    ESP_LOGI(TAG, "Display and LVGL ready; waiting for the first rendered frame");
+    ESP_LOGI(TAG, "Display and LVGL ready: 2 x %u-byte RGB565 LE framebuffers, VSYNC synchronized", (unsigned)(W * H * 2));
     return ESP_OK;
 }
 

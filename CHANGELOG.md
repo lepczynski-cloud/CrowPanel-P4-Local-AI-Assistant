@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.9
+
+- Corrected the RGB565 byte order for the P4 DPI framebuffer; removed in-place byte swapping.
+- Use two full PSRAM DPI framebuffers with LVGL direct rendering and synchronized frame exchange; no separate DMA2D partial-copy path.
+- Refreshed the dark interface, gradient panels, animated voice orb, music level bars, weather illustrations and startup progress.
+- Added a static RGB/white/black/gray display check in Settings. Preserved V1.1 boot, SDIO configuration, flash layout and local services.
+
 ## 0.2.8
 
 - Fixed V1.1 EK79007 startup: use the panel reset/init sequence from Elecrow without the unsupported display on/off operation.

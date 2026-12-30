@@ -6,13 +6,14 @@ A private, voice-first desktop assistant for the **Elecrow ESP32 P4-Advance HMI 
 
 ![Illustrative preview of the Hector interface](web/assets/panel-preview.svg)
 
-**Version 0.2.8 is a development preview for PCB V1.1 (DHE04107D, pre-3.0 P4 silicon) only.** Browser flashing has been verified on an ESP32-P4 silicon v1.3 device. The display, touch, audio, camera and microSD paths still require physical hardware validation. Check [hardware and USB installation notes](docs/HARDWARE.md) before flashing.
+**Version 0.2.9 is a development preview for PCB V1.1 (DHE04107D, pre-3.0 P4 silicon) only.** Browser flashing has been verified on an ESP32-P4 silicon v1.3 device. Display startup and touch response have been observed on V1.1. Color accuracy, new synchronized rendering, audio, camera and microSD still require physical hardware validation. Check [hardware and USB installation notes](docs/HARDWARE.md) before flashing.
 
 ## What Hector does
 
 - Speak with Hector using the Talk button. Replies use the built-in speakers; the default personality is calm and professional, with occasional dry humor.
 - Optional configurable wake phrase (`Hey Hector`). Disabled by default. When enabled, the device records short chunks, applies an energy gate and sends speech-like chunks to your own LocalAI STT. This is experimental phrase matching, not an always-reliable hardware keyword model. No wake capture during music, TTS, settings or active requests. Tap Talk to pause music and start a conversation.
 - On-demand camera capture and local vision model; voice commands such as “What do you see?” also request a frame.
+- Native little-endian RGB565 and two synchronized DPI framebuffers, an animated assistant orb, animated weather artwork and a built-in Settings > Display check screen.
 - A persistent music dock with elapsed time, play/pause, next/previous, list of songs, M3U/M3U8 playlists, microSD and an amplitude-based decorative visualizer. The right pane expands the library without removing the assistant. Network music is converted to 16 kHz mono PCM; audio quality is intentionally limited in this preview. Playback on the panel does not require the AI model.
 - Graphical current weather and a 24-hour forecast with eight 3-hour samples. Use [Open-Meteo](https://open-meteo.com/) directly, or optionally prefer the author's [ESP32 E-Paper Weather Station](https://github.com/lepczynski-cloud/esp32-e-paper-weather-station). No sensor values in the weather view. Time, timer, pictures and local server dashboard.
 - Voice control of brightness, volume and wake mode. Explicit commands are parsed in firmware; there is no shell access or arbitrary model-driven execution. Music selected by voice needs a Yes/No confirmation. Touch selections play directly.
