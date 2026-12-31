@@ -6,7 +6,7 @@ A private, voice-first desktop assistant for the **Elecrow ESP32 P4-Advance HMI 
 
 ![Illustrative preview of the Hector interface](web/assets/panel-preview.svg)
 
-> **Hardware warning:** version 0.4.9 targets PCB V1.1 and pre-3.0 ESP32-P4 silicon only. Do not install it on the newer V2.0 board. Read [hardware and USB installation notes](docs/HARDWARE.md) before the first flash.
+> **Hardware warning:** version 0.4.10 targets PCB V1.1 and pre-3.0 ESP32-P4 silicon only. Do not install it on the newer V2.0 board. Read [hardware and USB installation notes](docs/HARDWARE.md) before the first flash.
 
 ## Highlights
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.10
+
+- Fix the microSD storage compilation error by including FreeRTOS.h before task.h.
+- Remove four obsolete audio codec configuration entries ignored by ESP-IDF component configuration.
+- Retain the dashboard, music controls, JPEG gallery and all hardware and persistent settings unchanged.
+
 ## 0.4.9
 
 - Harden build ordering for the external JPEG dependency, compile application sources separately when the generated targets are available, and print the first real compiler errors at the end of a failed stage.

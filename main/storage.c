@@ -12,13 +12,13 @@
 
 #include "driver/gpio.h"
 #include "jpeg_preview.h"
-#include "freertos/task.h"
 #include "driver/sdmmc_host.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "sdmmc_cmd.h"
 
