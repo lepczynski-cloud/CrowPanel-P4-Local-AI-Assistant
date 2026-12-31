@@ -666,3 +666,40 @@ bool media_select(const settings_t *settings, unsigned index)
     }
     return media_resume(settings);
 }
+
+// Run on the assistant worker, like all catalog and queue changes.
+bool media_start(const settings_t *s, library_kind_t preferred, const char *query,
+                 bool fallback, char *out, size_t cap)
+{
+    const bool named = query && *query;
+    const bool network = wifi_ready() && strlen(s->companion_token) >= 16 &&
+        local_ip(s->companion_host[0] ? s->companion_host : s->host);
+    library_kind_t choices[2] = {preferred, preferred == LIB_SD ? LIB_TRACKS : LIB_SD};
+    if(!board_audio_ready()){snprintf(out,cap,"My speaker is not ready. Run Speaker tones in Settings.");return false;}
+    for(unsigned attempt=0;attempt<(fallback?2U:1U);attempt++){
+        library_kind_t source=choices[attempt];
+        if(source!=LIB_SD&&!network)continue;
+        if(!media_load(s,source,named?query:"",0))continue;
+        char selected[sizeof title]; unsigned index;
+        take();
+        if(!count){give();continue;}
+        index=(!named&&shuffle_enabled)?esp_random()%count:0;
+        snprintf(selected,sizeof selected,"%s",browse[index].title);
+        give();
+        if(media_select(s,index)){
+            snprintf(out,cap,"Playing %.95s from %s.",selected,source==LIB_SD?"microSD":"the network library");
+            return true;
+        }
+        snprintf(out,cap,"I found music, but playback could not start. Check the speaker and music status.");return false;
+    }
+    if(preferred==LIB_SD&&!fallback)snprintf(out,cap,named?"I couldn't find that track on microSD. Try another title.":"I couldn't find any MP3 or WAV files in /music. Check the card or refresh it.");
+    else if(!fallback&&!network)snprintf(out,cap,"I need a connected Hector Companion and its token for network music.");
+    else snprintf(out,cap,named?"I couldn't find that track. Try a different name or open the music library.":"I couldn't find playable music. Check the microSD /music folder or network library.");
+    return false;
+}
+bool media_play_default(const settings_t *s,char *out,size_t cap)
+{
+    take();bool have_queue=qcount>0&&qindex<qcount;give();
+    if(have_queue){bool ok=media_resume(s);snprintf(out,cap,ok?"Resuming music.":"I couldn't resume the selected track.");return ok;}
+    return media_start(s,s->music_network_default?LIB_TRACKS:LIB_SD,"",true,out,cap);
+}

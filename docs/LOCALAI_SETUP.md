@@ -83,7 +83,7 @@ The panel health screen checks the configured IDs against this list, not actual 
 
 ## 5. Configure the P4 panel
 
-Use Settings to enter the Wi-Fi network, server private IPv4 and port, token, chat/vision/STT/TTS model IDs, voice ID, volume, brightness and language. Save & Connect. Health shows which configured models are listed. The optional spoken greeting uses TTS on connection. With TTS unavailable, text replies still work.
+Use Settings to enter the Wi-Fi network, server private IPv4 and port, token, chat/vision/STT/TTS model IDs, voice ID, volume, brightness and language. Save & Connect. Health shows which configured models are listed. The startup greeting is text-only. With TTS unavailable, text replies still work.
 
 Do not open the LocalAI port to the public internet.
 
@@ -104,3 +104,7 @@ If Speaker tones works but Hector voice does not, the panel audio hardware is fu
 Hector sends a system instruction that identifies him as a local virtual assistant. The response pipeline removes `<think>` and analysis blocks, checks `reasoning_content`, retries once when a model returns reasoning without a final answer, and never speaks leaked planning text. Identity, greetings, thanks and device-control commands are handled locally, so they do not depend on the language model.
 
 The default personality is calm, loyal, practical and concise, with occasional understated dry humor. It is deliberately non-flirtatious. Spoken replies require **Speak replies**, a working TTS model and initialized speaker hardware.
+
+### Voice sound
+
+Open **Settings > Voice sound**. Start at 90% Pitch / speed and 30% Warmth for a slightly lower, softer voice. Pitch and speed are linked by the local resampler, not independent voice synthesis parameters. Warmth is a local low-pass blend. Use Apply voice sound or Hector voice to save the profile. These settings affect TTS only. The actual timbre still depends on the selected LocalAI voice; if available in your Pocket TTS installation, try `javert` or `marius`. Save the voice ID before testing it.

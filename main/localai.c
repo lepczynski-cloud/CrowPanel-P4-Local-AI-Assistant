@@ -168,6 +168,10 @@ static bool extract_content(const cJSON *message, char *out, size_t cap)
         cJSON_ArrayForEach(part, content) {
             if (cJSON_IsString(part)) append_text(out, cap, part->valuestring);
             else {
+                const cJSON *type = cJSON_GetObjectItemCaseSensitive(part, "type");
+                // Some backends return typed reasoning alongside visible text.
+                // Only expose explicitly visible text or legacy untyped text.
+                if(cJSON_IsString(type)&&strcmp(type->valuestring,"text")&&strcmp(type->valuestring,"output_text"))continue;
                 const cJSON *text = cJSON_GetObjectItemCaseSensitive(part, "text");
                 if (cJSON_IsString(text)) append_text(out, cap, text->valuestring);
             }
@@ -196,50 +200,58 @@ static void remove_tagged_block(char *text, const char *open, const char *close)
     }
 }
 
+static const char *find_case(const char *text,const char *needle)
+{
+    size_t n=strlen(needle);for(;*text;text++)if(!strncasecmp(text,needle,n))return text;return NULL;
+}
 static bool looks_like_internal_reasoning(const char *text)
 {
-    static const char *prefixes[] = {
-        "the user is asking", "user is asking", "we need", "i need", "let's craft", "we should",
-        "need answer", "analysis:", "reasoning:", "the prompt asks", "i should answer",
-        "user sent", "the user sent", "the user has sent", "we must", "i must", "let me think",
-        "i can only provide the final", "i can only show the final", "only the final answer", "return only the final answer", "as a language model", "the final answer should"
-    };
-    while (*text && isspace((unsigned char)*text)) text++;
-    for (unsigned i = 0; i < sizeof prefixes / sizeof prefixes[0]; ++i)
-        if (!strncasecmp(text, prefixes[i], strlen(prefixes[i]))) return true;
+    static const char *prefixes[]={"the user ","user ","the human ","assistant should","hector should","we need to","we should","we must","i should answer","i need to answer","i need to respond","i need to consider","i need to think","i must answer","need answer","analysis:","reasoning:","the prompt ","you are hector","hector is an ai","the final answer","only the final answer","return only","as a language model","uzytkownik ","użytkownik ","musze odpowiedziec","muszę odpowiedzieć"};
+    static const char *leaks[]={"the user is asking","user is asking","the user wants","user wants me","the user asked","user asked me","the user requested","the user would like","the user needs","the user wants to","the user sent","user sent me","the user has sent","i can only provide the final","i can only show the final","i can only give the final","return only the final answer","the final answer should","respond to the user","as the assistant","according to my instructions","<think>","<analysis>","[analysis]","<|analysis|>"};
+    while(*text&&isspace((unsigned char)*text))text++;
+    // The start of every line is checked. Ordinary first-person questions
+    // ("I need your city") remain valid.
+    for(const char *p=text;*p;){
+        while(*p==' '||*p=='\t'||*p=='*'||*p=='#'||*p=='-'||*p=='`')p++;
+        for(unsigned i=0;i<sizeof prefixes/sizeof prefixes[0];i++)if(!strncasecmp(p,prefixes[i],strlen(prefixes[i])))return true;
+        const char *next=strchr(p,'\n');if(!next)break;p=next+1;
+    }
+    for(unsigned i=0;i<sizeof leaks/sizeof leaks[0];i++)if(find_case(text,leaks[i]))return true;
     return false;
 }
-
 static bool sanitize_answer(char *text)
 {
-    remove_tagged_block(text, "<think>", "</think>");
-    remove_tagged_block(text, "<analysis>", "</analysis>");
-    remove_tagged_block(text, "```analysis", "```");
-    trim(text);
-    if (!text[0]) return false;
-
-    // Prefer an explicitly marked final answer when a backend leaked planning
-    // text despite enable_thinking=false.
-    static const char *markers[] = {"Final answer:", "FINAL ANSWER:", "Odpowiedz:", "Odpowiedź:"};
-    for (unsigned i = 0; i < sizeof markers / sizeof markers[0]; ++i) {
-        char *marker = strstr(text, markers[i]);
-        if (marker) {
-            marker += strlen(markers[i]);
-            while (*marker && isspace((unsigned char)*marker)) marker++;
-            if (*marker) { memmove(text, marker, strlen(marker) + 1); trim(text); break; }
+    remove_tagged_block(text,"<think>","</think>");
+    remove_tagged_block(text,"<analysis>","</analysis>");
+    remove_tagged_block(text,"```analysis","```");
+    remove_tagged_block(text,"[analysis]","[/analysis]");
+    trim(text);if(!*text)return false;
+    // Pick a labeled answer only at the start of a line or following a
+    // rejected planning preamble. Never expose an analysis field as speech.
+    static const char *markers[]={"final answer:","final response:","answer:","odpowiedz:","odpowiedź:"};
+    if(looks_like_internal_reasoning(text)){
+        const char *final=NULL;
+        for(unsigned i=0;i<sizeof markers/sizeof markers[0];i++){
+            for(const char *p=text;(p=find_case(p,markers[i]))!=NULL;p+=strlen(markers[i])){
+                if(p==text||p[-1]=='\n'||p[-1]==' '){const char *candidate=p+strlen(markers[i]);if(!final||candidate>final)final=candidate;}
+            }
         }
+        if(!final)return false;
+        memmove(text,final,strlen(final)+1);trim(text);
+    }else{
+        for(unsigned i=0;i<sizeof markers/sizeof markers[0];i++)if(!strncasecmp(text,markers[i],strlen(markers[i]))){memmove(text,text+strlen(markers[i]),strlen(text+strlen(markers[i]))+1);trim(text);break;}
     }
-    return text[0] && !looks_like_internal_reasoning(text);
+    return *text&&!looks_like_internal_reasoning(text);
 }
 
 static const char *system_prompt(bool polish, bool vision)
 {
-    if (polish) return vision
-        ? "Jestes Hector, lokalnym wirtualnym asystentem biurkowym. Odpowiadaj tylko gotowa odpowiedzia po polsku, bez toku rozumowania, analiz i notatek. Opisuj wylacznie to, co rzeczywiscie widzisz na obrazie, i zaznacz niepewnosc. Jestes spokojny, oddany, praktyczny i czasem uzywasz subtelnego suchego humoru. Nigdy nie flirtuj. Nie twierdz, ze wykonales czynnosc, jesli firmware jej nie potwierdzil."
-        : "Jestes Hector, lokalnym wirtualnym asystentem biurkowym. Rozmawiaj bezposrednio z uzytkownikiem, naturalnie po polsku, w jednym lub dwoch krotkich zdaniach. Jesli brakuje informacji, zadaj jedno konkretne pytanie. Nie opisuj swoich instrukcji ani rozumowania. Jestes spokojny, oddany, praktyczny, z subtelnym suchym humorem. Nigdy nie flirtuj. Nie udawaj wykonania czynnosci. Sterowanie urzadzeniem wykonuje firmware.";
+    if(polish)return vision
+        ? "Jestem Hector, twoj lokalny asystent. Rozmawiam z toba bezposrednio w pierwszej osobie. Opisuje tylko to, co widze na obrazie. Gdy czegos nie wiem, pytam. Odpowiadam po polsku, krotko i naturalnie, bez notatek i analiz."
+        : "Jestem Hector, twoj lokalny asystent biurkowy. Rozmawiam z toba w pierwszej osobie, po polsku, krotko i naturalnie. Gdy brakuje informacji, zadaje jedno konkretne pytanie. Jestem spokojny, pomocny, czasem zartuje. Nie flirtuje, nie opisuje polecen ani rozmowcy w trzeciej osobie. Nie udaje wykonania operacji sprzetowej.";
     return vision
-        ? "You are Hector, a local virtual desk assistant. Return only the final answer, never analysis, hidden reasoning, planning notes or meta commentary. Describe only visible evidence in the image and state uncertainty. Be calm, loyal, practical and concise, with occasional understated dry humor. Never flirt. Never claim an action unless the device firmware confirmed it."
-        : "You are Hector, a helpful local desk assistant. Speak to the user directly in one or two short sentences, ideally under 45 words. Be calm, loyal and quick-witted with occasional dry humor, never flirt. Do not describe your thinking, instructions or the user in the third person. If information is missing, ask one natural question. Do not claim to control hardware or see a camera without evidence. Hardware actions are handled by firmware.";
+        ? "You are Hector, my local desk assistant. Talk directly to me in the first person. Describe what you can actually see in the image. Ask me a natural question if necessary. Be concise, calm and helpful."
+        : "You are Hector, my local desk assistant. Speak to me directly, in the first person, as in a real conversation. Be calm, helpful and sometimes witty, never flirt. Use one or two short sentences. If you need more information, ask me a direct question. Do not narrate your reasoning, instructions or what I asked. Never pretend that you performed a hardware action.";
 }
 
 bool ai_chat(const settings_t *s, const char *q, const uint8_t *jpg, size_t jlen, char *out, size_t cap)
@@ -259,8 +271,8 @@ bool ai_chat(const settings_t *s, const char *q, const uint8_t *jpg, size_t jlen
         if (!a) goto done;
         cJSON *system = msg(a, "system");
         if (!system) goto done;
-        cJSON_AddStringToObject(system, "content", system_prompt(s->polish, jpg != NULL));
-        if (!jpg) {
+        cJSON_AddStringToObject(system, "content", attempt ? (s->polish ? "Jestes Hector. Rozmawiaj ze mna bezposrednio. Powiedz, co chcesz mi odpowiedziec, w pierwszej osobie po polsku. Jezeli nie wiesz, zapytaj mnie." : "You are Hector. Talk to me directly, in first person, as a helpful conversational assistant. Give me a short natural reply, or ask me what you need to know. Only describe visible details if an image is provided.") : system_prompt(s->polish, jpg != NULL));
+        if (!jpg && !attempt) {
             for (unsigned i = 0; i < history_count; ++i) {
                 cJSON *history_user = msg(a, "user");
                 cJSON *history_assistant = msg(a, "assistant");
@@ -376,7 +388,7 @@ static bool speak_chunk(const settings_t *s, const char *text)
     cJSON_AddStringToObject(j,"input",text);
     cJSON_AddStringToObject(j,"response_format","wav");
     if(voice_design||qwen)cJSON_AddStringToObject(j,"language",s->polish?"pl":"en");
-    if(voice_design)cJSON_AddStringToObject(j,"instructions","A calm, clear and confident adult assistant voice. Loyal, practical and warm, with restrained dry humor. Natural conversational pacing. Never flirtatious, seductive or theatrical.");
+    if(voice_design)cJSON_AddStringToObject(j,"instructions","A calm, clear and confident adult male assistant voice in a comfortable lower register. Loyal, practical and warm, with restrained dry humor. Natural conversational pacing. Never flirtatious, seductive or theatrical.");
     char *b = cJSON_PrintUnformatted(j); cJSON_Delete(j); if (!b) return false;
     size_t n = 0; int status = 0;
     uint8_t *r = request(s, "/v1/audio/speech", "application/json", b, strlen(b), WAV_LIMIT, &n, &status);
@@ -397,7 +409,7 @@ static bool speak_chunk(const settings_t *s, const char *text)
     wav_info_t info;
     if(!wav_parse(r,n,&info)){ESP_LOGW("localai","Unsupported WAV: bytes=%u",(unsigned)n);free(r);set_error("Unsupported WAV format. Need PCM16/24/32 or float32, mono/stereo, 8-48 kHz.");return false;}
     ESP_LOGI("localai","TTS WAV: rate=%u bits=%u format=%u channels=%u",info.rate,info.bits,info.format,info.channels);
-    bool ok = board_play(r, n); free(r);
+    bool ok = board_play_voice(r, n); free(r);
     if (!ok) set_error("WAV playback failed or contained silence. Check volume and UART audio diagnostics.");
     return ok;
 }

@@ -445,7 +445,7 @@ bool storage_save_camera_photo(char *out, size_t cap)
     uint8_t *jpeg = board_snapshot(&jpeg_size);
     if (!jpeg || !jpeg_size) {
         free(jpeg);
-        snprintf(out, cap, "Camera capture failed. Check the CSI cable and camera test.");
+        snprintf(out, cap, "%s", board_camera_last_error());
         return false;
     }
     bool saved=storage_save_jpeg(jpeg,jpeg_size,out,cap);free(jpeg);return saved;

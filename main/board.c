@@ -638,7 +638,7 @@ void board_stream_end(void) {
     xSemaphoreGive(audio_lock);
 }
 
-bool board_play(const uint8_t *w, size_t n) {
+static bool board_play_shaped(const uint8_t *w, size_t n, unsigned pitch, unsigned warmth) {
     wav_info_t info;
     if (!audio_ready || !wav_parse(w, n, &info)) {
         ESP_LOGW(TAG,"WAV rejected: audio_ready=%d bytes=%u",audio_ready,(unsigned)n);
@@ -646,8 +646,9 @@ bool board_play(const uint8_t *w, size_t n) {
     }
     ESP_LOGI(TAG,"WAV playback: rate=%u channels=%u bits=%u format=%u frames=%u volume=%d",info.rate,info.channels,info.bits,info.format,(unsigned)info.frames,atomic_load(&volume));
     if (atomic_load(&volume) == 0) return false;
-    size_t out_frames = (uint64_t)info.frames * RATE / info.rate;
-    if (out_frames > RATE * 90 || !board_stream_begin()) return false;
+    size_t out_frames = wav_output_frames(&info,RATE,pitch);
+    int32_t tone_state=0;
+    if (!out_frames || out_frames > RATE * 90 || !board_stream_begin()) return false;
     int16_t b[256];
     bool ok = true;
     unsigned peak=0;
@@ -655,8 +656,7 @@ bool board_play(const uint8_t *w, size_t n) {
         size_t count = out_frames - p;
         if (count > 256) count = 256;
         for (size_t k = 0; k < count; ++k) {
-            size_t src = (uint64_t)(p + k) * info.rate / RATE;
-            b[k] = wav_sample(&info, src);
+            b[k] = wav_warm_sample(wav_interpolated(&info,p+k,RATE,pitch),warmth,&tone_state);
             unsigned amplitude=(unsigned)(b[k]<0?-(int)b[k]:b[k]);if(amplitude>peak)peak=amplitude;
         }
         if (!board_stream_write(b, count)) { ok = false; break; }
@@ -666,21 +666,47 @@ bool board_play(const uint8_t *w, size_t n) {
     ESP_LOGI(TAG,"WAV playback result=%d peak=%u",ok,peak);
     return ok&&peak>0;
 }
+bool board_play(const uint8_t *w,size_t n){return board_play_shaped(w,n,100,0);}
+bool board_play_voice(const uint8_t *w,size_t n){return board_play_shaped(w,n,(unsigned)voice_pitch_get(),(unsigned)voice_warmth_get());}
+static i2c_master_bus_handle_t camera_bus;
+static bool camera_init_attempted;
+static esp_err_t camera_probe_status;
+static char camera_error[160]="Camera has not been tested yet.";
+const char *board_camera_last_error(void){return camera_error;}
+static void camera_fail(const char *stage,int code)
+{
+    snprintf(camera_error,sizeof camera_error,"Camera %.90s failed (code %d).",stage,code);
+    ESP_LOGE(TAG,"%s",camera_error);
+}
 static bool camera_init_once(void)
 {
-    if (video_ready) return true;
-    esp_video_init_csi_config_t csi = {
-        .sccb_config = {
-            .init_sccb = true,
-            .i2c_config = {.port = 1, .scl_pin = GPIO_NUM_13, .sda_pin = GPIO_NUM_12},
-            .freq = 100000,
-        },
-        .reset_pin = -1,
-        .pwdn_pin = -1,
+    if(video_ready)return true;
+    if(camera_init_attempted){camera_fail("initialization; power cycle before retrying",0);return false;}
+    // Elecrow PCB V1.1 uses SCCB on I2C1 (GPIO12/13), not the touch bus.
+    if(!camera_bus){
+        i2c_master_bus_config_t bus_cfg={
+            .i2c_port=I2C_NUM_1,.sda_io_num=GPIO_NUM_12,.scl_io_num=GPIO_NUM_13,
+            .clk_source=I2C_CLK_SRC_DEFAULT,.glitch_ignore_cnt=7,.flags.enable_internal_pullup=true,
+        };
+        esp_err_t err=i2c_new_master_bus(&bus_cfg,&camera_bus);
+        if(err!=ESP_OK){camera_bus=NULL;camera_fail("SCCB bus initialization",err);return false;}
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+    esp_err_t probe=i2c_master_probe(camera_bus,0x30,100);
+    camera_probe_status=probe;
+    // A probe is useful evidence, but let the official sensor detection run
+    // even when a camera needs initialization before it acknowledges SCCB.
+    if(probe!=ESP_OK)ESP_LOGW(TAG,"SC2336 SCCB probe 0x30 returned %d; attempting sensor detection",probe);
+    else ESP_LOGI(TAG,"SC2336 SCCB address 0x30 acknowledged");
+    esp_video_init_csi_config_t csi={
+        .sccb_config={.init_sccb=false,.i2c_handle=camera_bus,.freq=100000},
+        .reset_pin=-1,.pwdn_pin=-1,
     };
-    esp_video_init_config_t config = {.csi = &csi};
-    if (esp_video_init(&config) != ESP_OK) return false;
-    video_ready = true;
+    esp_video_init_config_t config={.csi=&csi};
+    camera_init_attempted=true;
+    esp_err_t err=esp_video_init(&config);
+    if(err!=ESP_OK){camera_fail("sensor/CSI initialization",err);return false;}
+    video_ready=true;
     return true;
 }
 
@@ -699,102 +725,110 @@ void board_camera_configure(int brightness, int contrast, int saturation, bool h
     atomic_store(&camera_vflip, vflip);
 }
 
-static bool camera_set_percent(int fd, uint32_t id, int percent)
+static unsigned camera_clamp(int n){return n<0?0U:n>255?255U:(unsigned)n;}
+static uint16_t camera_adjust(uint16_t pixel,int brightness,int contrast,int saturation)
 {
-    struct v4l2_queryctrl query = {.id = id};
-    if (ioctl(fd, VIDIOC_QUERYCTRL, &query) < 0 || (query.flags & V4L2_CTRL_FLAG_DISABLED)) return false;
-    int64_t span = (int64_t)query.maximum - query.minimum;
-    int value = query.minimum + (int)(span * percent / 100);
-    if (query.step > 1) value = query.minimum + ((value - query.minimum) / query.step) * query.step;
-    struct v4l2_control control = {.id = id, .value = value};
-    return ioctl(fd, VIDIOC_S_CTRL, &control) == 0;
+    int r=((pixel>>11)&31)*255/31,g=((pixel>>5)&63)*255/63,b=(pixel&31)*255/31;
+    int gray=(77*r+150*g+29*b)/256;
+    r=gray+(r-gray)*saturation/50;g=gray+(g-gray)*saturation/50;b=gray+(b-gray)*saturation/50;
+    r=128+(r-128)*contrast/50+(brightness-50)*2;
+    g=128+(g-128)*contrast/50+(brightness-50)*2;
+    b=128+(b-128)*contrast/50+(brightness-50)*2;
+    return (uint16_t)(((camera_clamp(r)*31U/255U)<<11)|((camera_clamp(g)*63U/255U)<<5)|(camera_clamp(b)*31U/255U));
 }
-
-static bool camera_set_bool(int fd, uint32_t id, bool enabled)
+// esp_video 1.1.0 DQBUF requests portMAX_DELAY even for O_NONBLOCK.
+// Wrap only our capture wait, leaving the managed component unmodified.
+struct esp_video;
+struct esp_video_buffer_element;
+extern struct esp_video_buffer_element *__real_esp_video_recv_element(struct esp_video *,uint32_t,uint32_t);
+static atomic_bool camera_bounded_wait;
+struct esp_video_buffer_element *__wrap_esp_video_recv_element(struct esp_video *video,uint32_t type,uint32_t ticks)
 {
-    struct v4l2_queryctrl query = {.id = id};
-    if (ioctl(fd, VIDIOC_QUERYCTRL, &query) < 0 || (query.flags & V4L2_CTRL_FLAG_DISABLED)) return false;
-    struct v4l2_control control = {.id = id, .value = enabled ? 1 : 0};
-    return ioctl(fd, VIDIOC_S_CTRL, &control) == 0;
+    if(atomic_load(&camera_bounded_wait)&&type==V4L2_BUF_TYPE_VIDEO_CAPTURE&&ticks==portMAX_DELAY)ticks=pdMS_TO_TICKS(1500);
+    return __real_esp_video_recv_element(video,type,ticks);
 }
-
-static unsigned camera_apply_controls(int fd)
-{
-    unsigned applied = 0;
-    if (camera_set_percent(fd, V4L2_CID_BRIGHTNESS, atomic_load(&camera_brightness))) applied++;
-    if (camera_set_percent(fd, V4L2_CID_CONTRAST, atomic_load(&camera_contrast))) applied++;
-    if (camera_set_percent(fd, V4L2_CID_SATURATION, atomic_load(&camera_saturation))) applied++;
-    if (camera_set_bool(fd, V4L2_CID_HFLIP, atomic_load(&camera_hflip))) applied++;
-    if (camera_set_bool(fd, V4L2_CID_VFLIP, atomic_load(&camera_vflip))) applied++;
-    return applied;
-}
-
 static uint16_t *camera_capture_rgb565(unsigned *width, unsigned *height)
 {
-    *width = *height = 0;
-    if (!camera_init_once()) return NULL;
-    int fd = open("/dev/video0", O_RDWR | O_NONBLOCK);
-    if (fd < 0) return NULL;
-    uint16_t *result = NULL;
-    void *mem[2] = {NULL, NULL};
-    size_t lens[2] = {0, 0};
-    bool streaming = false;
-    enum v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-    struct v4l2_format format = {.type = type};
-    if (ioctl(fd, VIDIOC_G_FMT, &format) < 0) goto done;
-    format.fmt.pix.pixelformat = V4L2_PIX_FMT_RGB565;
-    if (ioctl(fd, VIDIOC_S_FMT, &format) < 0 || format.fmt.pix.pixelformat != V4L2_PIX_FMT_RGB565) goto done;
-    unsigned w = format.fmt.pix.width, h = format.fmt.pix.height;
-    if (!w || !h || w > 2560 || h > 1920) goto done;
-    size_t stride = format.fmt.pix.bytesperline;
-    if (stride < w * 2U) stride = w * 2U;
-    size_t raw = stride * h;
-    (void)camera_apply_controls(fd);
-    struct v4l2_requestbuffers request = {.count = 2, .type = type, .memory = V4L2_MEMORY_USERPTR};
-    if (ioctl(fd, VIDIOC_REQBUFS, &request) < 0 || request.count < 2) goto done;
-    for (unsigned i = 0; i < 2; ++i) {
-        struct v4l2_buffer buffer = {.type = type, .memory = V4L2_MEMORY_USERPTR, .index = i};
-        if (ioctl(fd, VIDIOC_QUERYBUF, &buffer) < 0) goto done;
-        lens[i] = buffer.length > raw ? buffer.length : raw;
-        mem[i] = heap_caps_aligned_alloc(64, lens[i], MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!mem[i]) goto done;
-        buffer.m.userptr = (unsigned long)mem[i];
-        buffer.length = lens[i];
-        if (ioctl(fd, VIDIOC_QBUF, &buffer) < 0) goto done;
+    *width=*height=0;
+    if(!camera_init_once())return NULL;
+    int fd=open("/dev/video0",O_RDONLY|O_NONBLOCK);
+    if(fd<0){camera_fail(camera_probe_status!=ESP_OK?"SCCB 0x30 no ACK; no /dev/video0":"open /dev/video0 (SCCB ACK, video device absent)",errno);return NULL;}
+    uint16_t *result=NULL;void *mem[2]={NULL,NULL};size_t lens[2]={0,0};
+    bool streaming=false;int code=0;const char *stage="QUERYCAP";
+    enum v4l2_buf_type type=V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    struct v4l2_capability caps={0};
+    if(ioctl(fd,VIDIOC_QUERYCAP,&caps)<0){code=errno;goto done;}
+    struct v4l2_format format={.type=type};stage="G_FMT";
+    if(ioctl(fd,VIDIOC_G_FMT,&format)<0){code=errno;goto done;}
+    if(format.fmt.pix.pixelformat!=V4L2_PIX_FMT_RGB565){
+        stage="S_FMT RGB565";format.fmt.pix.pixelformat=V4L2_PIX_FMT_RGB565;
+        if(ioctl(fd,VIDIOC_S_FMT,&format)<0){code=errno;goto done;}
+        stage="G_FMT after S_FMT";
+        if(ioctl(fd,VIDIOC_G_FMT,&format)<0){code=errno;goto done;}
     }
-    if (ioctl(fd, VIDIOC_STREAMON, &type) < 0) goto done;
-    streaming = true;
-    for (int frame = 0; frame < 6; ++frame) {
-        struct v4l2_buffer buffer = {.type = type, .memory = V4L2_MEMORY_USERPTR};
-        int ret = -1;
-        for (int tries = 0; tries < 100; ++tries) {
-            ret = ioctl(fd, VIDIOC_DQBUF, &buffer);
-            if (ret == 0) break;
-            if (errno != EAGAIN) break;
-            vTaskDelay(pdMS_TO_TICKS(20));
-        }
-        if (ret < 0 || buffer.index >= 2) goto done;
-        if (frame < 5) {
-            if (ioctl(fd, VIDIOC_QBUF, &buffer) < 0) goto done;
+    stage="RGB565 format validation";
+    unsigned w=format.fmt.pix.width,h=format.fmt.pix.height;
+    if(format.fmt.pix.pixelformat!=V4L2_PIX_FMT_RGB565||!w||!h||w>2560||h>1920){code=EINVAL;goto done;}
+    size_t stride=format.fmt.pix.bytesperline;if(stride<w*2U)stride=w*2U;
+    if(stride>2560U*2U+256U){code=EINVAL;goto done;}
+    size_t raw=stride*h;
+    ESP_LOGI(TAG,"Camera format %ux%u RGB565 stride=%u",w,h,(unsigned)stride);
+    struct v4l2_requestbuffers request={.count=2,.type=type,.memory=V4L2_MEMORY_USERPTR};
+    stage="REQBUFS";if(ioctl(fd,VIDIOC_REQBUFS,&request)<0){code=errno;goto done;}
+    if(request.count<2){code=EINVAL;goto done;}
+    for(unsigned i=0;i<2;i++){
+        struct v4l2_buffer b={.type=type,.memory=V4L2_MEMORY_USERPTR,.index=i};
+        stage="QUERYBUF";if(ioctl(fd,VIDIOC_QUERYBUF,&b)<0){code=errno;goto done;}
+        lens[i]=b.length;
+        // Bound memory use even if the driver reports an invalid size.
+        if(lens[i]<raw||lens[i]>12U*1024U*1024U){stage="buffer length";code=EINVAL;goto done;}
+        stage="PSRAM CSI buffer allocation";mem[i]=heap_caps_aligned_alloc(64,lens[i],MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        if(!mem[i]){code=ENOMEM;goto done;}
+        b.m.userptr=(unsigned long)mem[i];b.length=lens[i];
+        stage="initial QBUF";if(ioctl(fd,VIDIOC_QBUF,&b)<0){code=errno;goto done;}
+    }
+    stage="STREAMON";if(ioctl(fd,VIDIOC_STREAMON,&type)<0){code=errno;goto done;}
+    streaming=true;
+    // esp_video 1.1.0 does not return userptr/length in DQBUF. Restore
+    // them from our own allocation table before every warm-up requeue.
+    for(unsigned frame=0;frame<6;frame++){
+        struct v4l2_buffer b={.type=type,.memory=V4L2_MEMORY_USERPTR};
+        stage="DQBUF (CSI frame)";
+        atomic_store(&camera_bounded_wait,true);
+        int received=ioctl(fd,VIDIOC_DQBUF,&b);
+        atomic_store(&camera_bounded_wait,false);
+        if(received<0){code=errno;goto done;}
+        if(b.index>=2){stage="frame index";code=EINVAL;goto done;}
+        if(frame<5){
+            struct v4l2_buffer again={.type=type,.memory=V4L2_MEMORY_USERPTR,.index=b.index,.length=lens[b.index]};
+            again.m.userptr=(unsigned long)mem[b.index];
+            stage="warm-up QBUF";if(ioctl(fd,VIDIOC_QBUF,&again)<0){code=errno;goto done;}
             continue;
         }
-        if (buffer.bytesused < raw || lens[buffer.index] < raw) goto done;
-        result = heap_caps_aligned_alloc(64, (size_t)w * h * 2U,
-                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!result) goto done;
-        for (unsigned y = 0; y < h; ++y) {
-            memcpy(result + (size_t)y * w, (uint8_t *)mem[buffer.index] + (size_t)y * stride,
-                   (size_t)w * 2U);
+        if((b.flags&V4L2_BUF_FLAG_ERROR)||b.bytesused<raw||b.bytesused>lens[b.index]){stage="frame size/CSI status";code=EIO;goto done;}
+        stage="RGB565 image allocation";
+        result=heap_caps_aligned_alloc(64,(size_t)w*h*2U,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        if(!result){code=ENOMEM;goto done;}
+        int brightness=atomic_load(&camera_brightness),contrast=atomic_load(&camera_contrast),saturation=atomic_load(&camera_saturation);
+        bool hflip=atomic_load(&camera_hflip),vflip=atomic_load(&camera_vflip);
+        const bool adjust=brightness!=50||contrast!=50||saturation!=50;
+        // The pinned driver only implements extended controls; not all
+        // sensors support brightness/contrast/saturation. Apply these image
+        // adjustments consistently to preview, saved JPEG and vision frames.
+        for(unsigned y=0;y<h;y++){
+            unsigned sy=vflip?h-1-y:y;
+            const uint16_t *src=(const uint16_t *)((const uint8_t *)mem[b.index]+(size_t)sy*stride);
+            uint16_t *dst=result+(size_t)y*w;
+            if(!hflip&&!adjust)memcpy(dst,src,(size_t)w*2U);
+            else for(unsigned x=0;x<w;x++){uint16_t p=src[hflip?w-1-x:x];dst[x]=adjust?camera_adjust(p,brightness,contrast,saturation):p;}
         }
-        *width = w;
-        *height = h;
-        break;
+        *width=w;*height=h;break;
     }
 done:
-    if (streaming) ioctl(fd, VIDIOC_STREAMOFF, &type);
-    close(fd);
-    free(mem[0]);
-    free(mem[1]);
+    if(streaming&&ioctl(fd,VIDIOC_STREAMOFF,&type)<0){ESP_LOGW(TAG,"Camera STREAMOFF returned errno=%d",errno);}
+    close(fd);free(mem[0]);free(mem[1]);
+    if(!result)camera_fail(stage,code);
+    else {snprintf(camera_error,sizeof camera_error,"Camera OK: %ux%u.",*width,*height);ESP_LOGI(TAG,"%s",camera_error);}
     return result;
 }
 
@@ -804,7 +838,7 @@ bool board_camera_test(uint8_t *rgb565, size_t bytes, char *out, size_t cap)
     unsigned w = 0, h = 0;
     uint16_t *source = camera_capture_rgb565(&w, &h);
     if (!source) {
-        snprintf(out, cap, "Camera test failed. Check the CSI cable and SC2336 sensor.");
+        snprintf(out, cap, "%s",board_camera_last_error());
         return false;
     }
     uint16_t *target = (uint16_t *)rgb565;
@@ -840,13 +874,13 @@ uint8_t *board_snapshot(size_t *size)
     if (!source) return NULL;
     unsigned ow = (w > 640 ? 640 : w) & ~15U;
     unsigned oh = (unsigned)((uint64_t)h * ow / w) & ~15U;
-    if (ow < 16 || oh < 16) { free(source); return NULL; }
+    if (ow < 16 || oh < 16) { free(source); camera_fail("JPEG image dimensions",EINVAL);return NULL; }
     size_t input_capacity = 0, output_capacity = 0;
     jpeg_encode_memory_alloc_cfg_t input_cfg = {.buffer_direction = JPEG_ENC_ALLOC_INPUT_BUFFER};
     jpeg_encode_memory_alloc_cfg_t output_cfg = {.buffer_direction = JPEG_ENC_ALLOC_OUTPUT_BUFFER};
     uint16_t *pixels = jpeg_alloc_encoder_mem((size_t)ow * oh * 2U, &input_cfg, &input_capacity);
     uint8_t *jpeg = jpeg_alloc_encoder_mem((size_t)ow * oh * 2U, &output_cfg, &output_capacity);
-    if (!pixels || !jpeg) { free(source); free(pixels); free(jpeg); return NULL; }
+    if (!pixels || !jpeg || input_capacity<(size_t)ow*oh*2U) { free(source); free(pixels); free(jpeg); camera_fail("JPEG buffer allocation",ENOMEM);return NULL; }
     for (unsigned y = 0; y < oh; ++y) {
         unsigned sy = (unsigned)((uint64_t)y * h / oh);
         for (unsigned x = 0; x < ow; ++x) {
@@ -877,6 +911,7 @@ uint8_t *board_snapshot(size_t *size)
     }
     free(pixels);
     free(jpeg);
+    if(!result)camera_fail("JPEG encoding",EIO);
     return result;
 }
 

@@ -15,11 +15,72 @@ static bool word(const char*s,const char*p){for(;*s;){if(prefix(s,p))return true
 bool wake_match(const char *text,const char *phrase){char a[384],b[96];normalize(text,a,sizeof a);normalize(phrase,b,sizeof b);return b[0]&&!strcmp(a,b);}
 static int number(const char*s){for(;*s;s++)if(isdigit((unsigned char)*s)){char*e;long n=strtol(s,&e,10);return n<=INT_MAX?(int)n:-1;}return -1;}
 static bool arg(command_t*c,const char*s,const char*p,command_kind_t k){if(!prefix(s,p))return false;s+=strlen(p);while(*s==' ')s++;c->kind=k;size_t n=strlen(s);if(n>=sizeof c->argument)n=sizeof c->argument-1;memcpy(c->argument,s,n);c->argument[n]=0;return true;}
+// Source names are syntax, not part of a track search. Require an imperative
+// or a polite request at the start; never dispatch an arbitrary sentence.
+static bool music_request(command_t *c,const char *s)
+{
+    static const char *actions[]={"play","start playing","start","turn on","put on","wlacz","wlaczyc","odtworz","odtworzyc","pusc","puscic","zagraj","zagrac","uruchom","uruchomic"};
+    const char *q=NULL;
+    for(size_t i=0;i<sizeof actions/sizeof actions[0];i++)if(prefix(s,actions[i])){
+        q=s+strlen(actions[i]);while(*q==' ')q++;break;
+    }
+    if(!q||!*q)return false;
+    char text[384];size_t n=strlen(q);if(n>=sizeof text)return false;memcpy(text,q,n+1);
+    // Reject unrelated imperative requests previously passed to chat.
+    if(prefix(text,"a game")||prefix(text,"games")||prefix(text,"a video")||prefix(text,"video")||prefix(text,"chess")||prefix(text,"a movie")||prefix(text,"camera")||prefix(text,"the camera")||prefix(text,"kamere")||prefix(text,"weather")||prefix(text,"wake word"))return false;
+    if(prefix(text,"playlist"))return arg(c,text,"playlist",CMD_PLAYLIST);
+    if(prefix(text,"playliste"))return arg(c,text,"playliste",CMD_PLAYLIST);
+    static const char *sd[]={"micro sd card","micro sd","microsd card","microsd","sd card","sdcard","sd","memory card","card","karty micro sd","karty microsd","karty sd","karty pamieci","karty","karta micro sd","karta microsd","karte micro sd","karte microsd"};
+    static const char *net[]={"network music","network","qnap","nas","serwera qnap","serwera","sieci"};
+    static const char *join[]={" from my "," from the "," from a "," from "," on my "," on the "," on "," z mojej "," z "," na "};
+    command_kind_t k=CMD_PLAY;
+    for(int group=0;group<2;group++){
+        const char *const *names=group?net:sd;size_t num=group?sizeof net/sizeof net[0]:sizeof sd/sizeof sd[0];
+        for(size_t i=0;i<num;i++){
+            if(prefix(text,names[i])){
+                size_t skip=strlen(names[i]);while(text[skip]==' ')skip++;
+                memmove(text,text+skip,strlen(text+skip)+1);k=group?CMD_NETWORK:CMD_SD;goto source_found;
+            }
+            for(size_t j=0;j<sizeof join/sizeof join[0];j++){
+                char *p=strstr(text,join[j]);if(p&&!strcmp(p+strlen(join[j]),names[i])){
+                    *p=0;k=group?CMD_NETWORK:CMD_SD;goto source_found;
+                }
+            }
+        }
+    }
+source_found:
+    // "play from SD" and "play music from SD" both mean the whole library.
+    if(k==CMD_PLAY){
+        for(int group=0;group<2;group++){
+            const char *const *names=group?net:sd;size_t num=group?sizeof net/sizeof net[0]:sizeof sd/sizeof sd[0];
+            static const char *leads[]={"from my","from the","from a","from","z mojej","z"};
+            for(size_t j=0;j<sizeof leads/sizeof leads[0];j++)if(prefix(text,leads[j])){
+                const char *rest=text+strlen(leads[j]);while(*rest==' ')rest++;
+                for(size_t i=0;i<num;i++)if(!strcmp(rest,names[i])){text[0]=0;k=group?CMD_NETWORK:CMD_SD;goto cleaned;}
+            }
+        }
+    }
+cleaned:
+    {
+        static const char *generic[]={"","music","some music","the music","my music","a song","some songs","songs","something","anything","any music","random music","all music","the songs","mp3","mp3 files","muzyke","muzyka","cos","jakas muzyke","jakis utwor","piosenke","utwory","wszystko","pliki mp3"};
+        if(any(text,generic,sizeof generic/sizeof generic[0]))text[0]=0;
+        else{
+            static const char *prefixes[]={"song","track","music","utwor","piosenke","muzyke"};
+            for(size_t i=0;i<sizeof prefixes/sizeof prefixes[0];i++)if(prefix(text,prefixes[i])&&text[strlen(prefixes[i])]==' '){size_t skip=strlen(prefixes[i])+1;memmove(text,text+skip,strlen(text+skip)+1);break;}
+        }
+    }
+    if(k==CMD_PLAY&&!strcmp(text,"music library"))text[0]=0;
+    // Do not mistake unrelated 'start a timer' and other broad verbs for music.
+    if(k==CMD_PLAY&&strncmp(s,"play ",5)&&strncmp(s,"odtworz ",8)&&strncmp(s,"pusc ",5)&&strncmp(s,"zagraj ",7)&&strncmp(s,"start playing ",14)){
+        if(!word(s,"music")&&!word(s,"muzyke")&&!word(s,"song")&&!word(s,"piosenke")&&!word(s,"utwor")&&!word(s,"songs"))return false;
+    }
+    c->kind=k;n=strlen(text);if(n>=sizeof c->argument)n=sizeof c->argument-1;memcpy(c->argument,text,n);c->argument[n]=0;return true;
+}
 command_t parse_command(const char*text){char s[384];normalize(text,s,sizeof s);command_t c={0};
  // Strip a conversational address or polite modifier, without matching an
  // arbitrary sentence containing the name. Never execute model-generated text.
- for(unsigned i=0;i<3;i++){
-  const char *lead=prefix(s,"hey hector")?"hey hector":prefix(s,"hector")?"hector":prefix(s,"hektor")?"hektor":prefix(s,"please")?"please":prefix(s,"prosze")?"prosze":NULL;
+ for(unsigned i=0;i<5;i++){
+  const char *lead=prefix(s,"hey hector")?"hey hector":prefix(s,"hector")?"hector":prefix(s,"hektor")?"hektor":prefix(s,"please")?"please":prefix(s,"prosze")?"prosze":prefix(s,"can you")?"can you":prefix(s,"could you")?"could you":prefix(s,"would you")?"would you":prefix(s,"will you")?"will you":prefix(s,"czy mozesz")?"czy mozesz":prefix(s,"mozesz")?"mozesz":NULL;
   if(!lead||strlen(s)==strlen(lead))break;
   char *rest=s+strlen(lead);while(*rest==' ')rest++;memmove(s,rest,strlen(rest)+1);
  }
@@ -67,8 +128,7 @@ command_t parse_command(const char*text){char s[384];normalize(text,s,sizeof s);
  if(IS("resume music","resume playback","continue music","wznow muzyke")){c.kind=CMD_RESUME;return c;}
  if(IS("next song","next track","nastepna piosenka","nastepny utwor")){c.kind=CMD_NEXT;return c;}
  if(IS("previous song","previous track","poprzedni utwor")){c.kind=CMD_PREVIOUS;return c;}
- if(IS("play music","play a song","play something","wlacz muzyke","pusc muzyke")){c.kind=CMD_PLAY;return c;}
- if(arg(&c,s,"play playlist",CMD_PLAYLIST)||arg(&c,s,"wlacz playliste",CMD_PLAYLIST)||arg(&c,s,"play sd",CMD_SD)||arg(&c,s,"play song",CMD_PLAY)||arg(&c,s,"play track",CMD_PLAY)||arg(&c,s,"play",CMD_PLAY)||arg(&c,s,"odtworz",CMD_PLAY)||arg(&c,s,"pusc",CMD_PLAY))return c;
+ if(music_request(&c,s))return c;
  if(IS("cancel timer","stop timer","anuluj minutnik")){c.kind=CMD_CANCEL_TIMER;return c;}
  if(prefix(s,"set timer")||prefix(s,"set a timer")||prefix(s,"ustaw minutnik")){int n=number(s);if(n>0&&n<=86400){if(word(s,"minutes")||word(s,"minute")||word(s,"minut")||word(s,"minuty")||word(s,"minute")){if(n>1440)return c;n*=60;}else if(word(s,"hours")||word(s,"hour")||word(s,"godzin")||word(s,"godziny")){if(n>24)return c;n*=3600;}c.kind=CMD_TIMER;c.value=n;return c;}}
  return c;

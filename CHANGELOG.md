@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.6
+
+- Start music directly from the dock and natural voice requests, including explicit microSD and QNAP sources; resume existing queues and fall back only for default-source requests.
+- Match Elecrow V1.1 SCCB initialization and SC2336 sensor mode, restore CSI USERPTR buffers after DQBUF, bound the receive wait and report the exact failing stage. Apply camera image controls locally.
+- Filter typed and inline reasoning, use first-person conversation prompts and retry unusable responses without previous chat history.
+- Add persistent TTS-only pitch/speed and warmth controls with a Settings shortcut and test button. Retain the existing settings_v5 layout.
+- Preserve the display, boot sequence, partition table, Wi-Fi, touch and component versions.
+
 ## 0.4.5
 
 - Open the settings keyboard only on a short tap; highlight the edited field and blink the cursor. Preserve settings navigation during hardware tests.

@@ -49,3 +49,29 @@ int16_t wav_sample(const wav_info_t*i,size_t f){
  if(i->channels==2)a=(a+pcm16(p+i->bits/8,i))/2;
  return (int16_t)a;
 }
+
+size_t wav_output_frames(const wav_info_t *i,unsigned output_rate,unsigned speed)
+{
+    if(!i||!i->rate||!output_rate||!speed)return 0;
+    return (size_t)((uint64_t)i->frames*output_rate*100U/((uint64_t)i->rate*speed));
+}
+int16_t wav_interpolated(const wav_info_t *i,size_t frame,unsigned output_rate,unsigned speed)
+{
+    if(!i||!output_rate||!speed)return 0;
+    const uint64_t denom=(uint64_t)output_rate*100U;
+    const uint64_t pos=(uint64_t)frame*i->rate*speed;
+    const size_t idx=(size_t)(pos/denom);
+    if(idx>=i->frames)return 0;
+    int32_t a=wav_sample(i,idx),b=idx+1<i->frames?wav_sample(i,idx+1):a;
+    return (int16_t)(a+(int64_t)(b-a)*(int64_t)(pos%denom)/(int64_t)denom);
+}
+int16_t wav_warm_sample(int16_t sample,unsigned warmth,int32_t *state)
+{
+    if(!state||!warmth)return sample;
+    if(warmth>100)warmth=100;
+    // One-pole low-pass at 16 kHz, blended with dry audio. Fixed point,
+    // unity DC gain, no amplification or clipping. State uses Q8 PCM.
+    *state+=((int32_t)sample*256-*state)/4;
+    int32_t low=*state/256;
+    return (int16_t)(((int32_t)sample*(100-(int)warmth)+low*(int)warmth)/100);
+}

@@ -15,7 +15,7 @@ This development preview targets **Elecrow ESP32 P4-Advance HMI Display 7.0 V1.1
 
 The V1.1 display now uses native RGB888, one 1024 x 600 DPI framebuffer, two 1024 x 40 LVGL draw buffers in PSRAM, and DMA2D copies. The previous RGB565 path produced a repeating fabric-like spatial-dither pattern on the physical panel even though the colors were otherwise correct. LVGL has a dedicated additional 2 MiB PSRAM allocation pool. Settings and its keyboard are created on demand. Open Settings > Display check to inspect solid red, green, blue, white, black and gray areas. If a panic or watchdog reset occurs during initial home startup and the retained marker survives the reset, the next boot shows a recovery screen instead of attempting the full UI again. Capture UART0 at 115200 baud; a manual reset retries startup.
 
-The V1.1 C6 module uses the revised SDIO data pin order. Keep the matching original C6 firmware; the P4 installer does not update it. ESP-Hosted protocol compatibility, camera sensor tuning and the actual display/audio performance still need verification on a physical V1.1 board. The camera uses default registry component tuning. The audio path duplicates mono playback to both I2S slots, rather than promising independent stereo channels.
+The V1.1 C6 module uses the revised SDIO data pin order. Keep the matching original C6 firmware; the P4 installer does not update it. ESP-Hosted protocol compatibility, camera sensor tuning and the actual display/audio performance still need verification on a physical V1.1 board. The camera selects the Elecrow V1.1 reference SC2336 RAW8 1024 x 600 / 30 fps sensor mode. Hector configures SCCB separately and captures RGB565 frames through the ISP. The audio path duplicates mono playback to both I2S slots, rather than promising independent stereo channels.
 
 References:
 - [Official repository and revision table](https://github.com/Elecrow-RD/CrowPanel-Advanced-7inch-ESP32-P4-HMI-AI-Display-1024x600-IPS-Touch-Screen)
@@ -52,3 +52,11 @@ Connect the UART0 data USB port, provide adequate power, then enter bootloader m
 - The C6 wireless firmware is separate; do not overwrite it. Use the matching Elecrow recovery instructions for V1.1 if needed.
 
 Use the installer controls only when valid firmware is available. See the [project README](../README.md) for backend and device configuration.
+
+## Camera troubleshooting
+
+Use the SC2336 MIPI CSI module intended for the V1.1 board. Turn off and unplug the panel before touching the 24-pin flex cable. Check the connector latch, exposed contact orientation against the board documentation, and full insertion; lens direction alone is not proof of correct electrical orientation. Do not reverse a powered camera cable.
+
+Open Settings > Camera preview. The UART log reports SCCB address 0x30 detection, camera initialization, device opening, format, buffers and frame retrieval separately. An SCCB NACK with no video device points to sensor power, contacts or sensor compatibility. An acknowledged sensor with a DQBUF failure points to the CSI frame path. The app restores USERPTR addresses and lengths before requeueing frames; the pinned esp_video receive call is bounded to 1500 ms per frame during Hector capture. A failed initialization may require a power cycle before retrying. Brightness, contrast, saturation and flips are applied to captured images locally.
+
+Reference: [Elecrow V1.1 camera example](https://github.com/Elecrow-RD/CrowPanel-Advanced-7inch-ESP32-P4-HMI-AI-Display-1024x600-IPS-Touch-Screen/tree/master/example/V1.1/idf-code/Lesson13-Camera_Real-Time).

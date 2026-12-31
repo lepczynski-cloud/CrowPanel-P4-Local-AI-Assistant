@@ -6,7 +6,7 @@ A private, voice-first desktop assistant for the **Elecrow ESP32 P4-Advance HMI 
 
 ![Illustrative preview of the Hector interface](web/assets/panel-preview.svg)
 
-> **Hardware warning:** version 0.4.5 targets PCB V1.1 and pre-3.0 ESP32-P4 silicon only. Do not install it on the newer V2.0 board. Read [hardware and USB installation notes](docs/HARDWARE.md) before the first flash.
+> **Hardware warning:** version 0.4.6 targets PCB V1.1 and pre-3.0 ESP32-P4 silicon only. Do not install it on the newer V2.0 board. Read [hardware and USB installation notes](docs/HARDWARE.md) before the first flash.
 
 ## Highlights
 
@@ -34,6 +34,8 @@ Open **Settings > Hardware tests**:
 | Camera preview | SC2336 capture, current camera controls and preview rendering |
 | Hector voice | LocalAI TTS model, selected voice and speaker playback |
 
+Use **Voice sound** in Settings to adjust pitch/speed (80-110%) and warmth (0-100%). Lower pitch also slows speech; warmth softens high frequencies. Apply the profile and run **Hector voice** to listen. Music and microphone tests are unaffected. For Pocket TTS, try the `javert` or `marius` voice ID if supported by your installed model.
+
 Run the tests in that order. Tests open a result or preview dialog within Settings. Close the dialog to return to the same settings view. Tap a text field briefly to open the keyboard; scrolling does not open it. If Speaker tones works but Hector voice does not, check the TTS model ID, voice ID and LocalAI logs. If Mic + playback is very quiet, check the microphone cable and PDM path before testing speech recognition.
 
 ## Assistant behavior
@@ -46,7 +48,7 @@ Hector uses the same practical interaction pattern as the camera assistant proje
 - one bounded retry if a model returns reasoning but no final answer;
 - local responses for identity, greetings, thanks and device controls;
 - no arbitrary execution of model-generated commands;
-- explicit Yes/No confirmation before voice-selected music starts;
+- direct voice-selected music playback and Yes/No confirmation when resuming interrupted music;
 - no false claim that a setting or action succeeded when firmware did not confirm it.
 
 Example commands:
@@ -62,7 +64,9 @@ Example commands:
 | What do you see? | Capture one image for the vision model |
 | Open camera / show me what I look like | Show a single camera frame locally |
 | Take a photo | Review a capture, then choose Save or Retake |
-| Play music | Ask for a song or artist and request confirmation |
+| Play music | Resume the current queue or start the default library, falling back to microSD if needed |
+| Play music from microSD | Start the SD music library without first opening Library |
+| Play music from QNAP | Start the configured network music library |
 | Play playlist evening | Find a matching M3U/M3U8 playlist |
 | Play SD jazz | Find a matching MP3 or WAV file in `/music` and its subfolders |
 | Shuffle on | Randomize the current or next queue |
@@ -104,7 +108,7 @@ On first successful mount Hector creates:
 /playlists   reserved for future on-card playlist editing
 ```
 
-Direct playback supports MP3 and PCM16 WAV. WAV may be mono or stereo at 8 to 48 kHz; the firmware converts it to the panel's 16 kHz mono output path. Up to 32 matching tracks are shown at once. Folder names are included in search, so a command such as `Play SD jazz` can select files placed in `/music/Jazz`.
+Direct playback supports MP3 and PCM16 WAV. WAV may be mono or stereo at 8 to 48 kHz; the firmware converts it to the panel's 16 kHz mono output path. Up to 32 matching tracks are shown at once. Folder names are included in search, so a command such as `Play SD jazz` can select files placed in `/music/Jazz`. The main Play button starts the default source when no queue exists. An explicit SD request never falls back to the network.
 
 Settings shows whether the card is mounted, total and free space, and the number of music and JPEG files. Use **Refresh card** to rescan a mounted card. Hector also periodically rescans while idle. The photo review dialog allows saving a timestamped capture to `/photos` or retaking it. **Browse pictures** lists up to six file names from `/pictures` and `/photos`; tap an entry or say `Show picture NAME` to display a unique match. The gallery supports baseline JPEG (within the decoder size limit, approximately 1920 x 1088) rather than progressive JPEG, and lists names rather than generating thumbnail grids. Music Library highlights the current track; playback controls remain in the bottom dock.
 

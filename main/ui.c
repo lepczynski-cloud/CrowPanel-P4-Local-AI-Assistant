@@ -45,6 +45,7 @@ static uint8_t *image_rgb;
 static uint32_t image_stride;
 static visual_t latest_visual;
 static void diagnostic_render(const visual_t *v);
+static lv_obj_t *voice_pitch_slider,*voice_warmth_slider,*voice_pitch_label,*voice_warmth_label;
 static lv_obj_t *camera_brightness_slider,*camera_contrast_slider,*camera_saturation_slider,*camera_hflip_switch,*camera_vflip_switch;
 static lv_obj_t *network_source_switch,*shuffle_switch,*nas_host_input,*nas_share_input,*nas_user_input,*nas_password_input,*nas_folders_input;
 static lv_obj_t *boot_status,*boot_track,*boot_scan;
@@ -226,9 +227,28 @@ static void diagnostic_action(lv_event_t *e){
     job_kind_t j=(job_kind_t)(intptr_t)lv_event_get_user_data(e);
     if(submit(j,NULL)){if(j==JOB_CAPTURE_PHOTO||j==JOB_SD_PICTURES||j==JOB_NO){diagnostic_visual_ready=false;lv_obj_clean(diagnostic_content);}update_label(diagnostic_text,"Working...");}
 }
+static void voice_slider_changed(lv_event_t *e)
+{
+    (void)e;
+    if(voice_pitch_label&&voice_pitch_slider)lv_label_set_text_fmt(voice_pitch_label,"Pitch / speed: %d%%",(int)lv_slider_get_value(voice_pitch_slider));
+    if(voice_warmth_label&&voice_warmth_slider)lv_label_set_text_fmt(voice_warmth_label,"Warmth: %d%%",(int)lv_slider_get_value(voice_warmth_slider));
+}
+static bool apply_voice_profile(void)
+{
+    return voice_pitch_slider&&voice_warmth_slider&&voice_profile_save(lv_slider_get_value(voice_pitch_slider),lv_slider_get_value(voice_warmth_slider));
+}
+static void jump_voice_sound(lv_event_t *e)
+{
+    (void)e;hide_keyboard();if(voice_pitch_label)lv_obj_scroll_to_view(voice_pitch_label,LV_ANIM_ON);
+}
+static void apply_voice_sound(lv_event_t *e)
+{
+    (void)e;update_label(form_info,apply_voice_profile()?"Voice sound saved. Use Hector voice to listen.":"Could not save voice sound.");
+}
 static void settings_job(lv_event_t *e){
     job_kind_t job=(job_kind_t)(intptr_t)lv_event_get_user_data(e);
     hide_keyboard();
+    if(job==JOB_TEST_VOICE&&!apply_voice_profile()){update_label(form_info,"Could not save voice sound.");return;}
     if(!submit(job,NULL)){update_label(form_info,"Hector is busy. Please try the test again.");return;}
     diagnostic_open=true;diagnostic_visual_ready=false;
     diagnostic_visual=job==JOB_TEST_CAMERA||job==JOB_CAPTURE_PHOTO||job==JOB_SD_PICTURES||job==JOB_SD_STATUS;
@@ -260,6 +280,8 @@ static void show_settings(lv_event_t*e)
     lv_textarea_set_text(timezone_input,cfg.timezone);
     lv_slider_set_value(volume_slider,cfg.volume,LV_ANIM_OFF);
     lv_slider_set_value(brightness_slider,cfg.brightness,LV_ANIM_OFF);
+    lv_slider_set_value(voice_pitch_slider,voice_pitch_get(),LV_ANIM_OFF);
+    lv_slider_set_value(voice_warmth_slider,voice_warmth_get(),LV_ANIM_OFF);voice_slider_changed(NULL);
     switch_set(speak_switch,cfg.speak);
     switch_set(lang_switch,cfg.polish);
     switch_set(wake_switch,cfg.wake_enabled);
@@ -401,6 +423,7 @@ static void save(lv_event_t*e)
         lv_label_set_text(form_info,"Check Wi-Fi, private addresses, weather city, country code, time zone and models.");
         return;
     }
+    if(!apply_voice_profile()){lv_label_set_text(form_info,"Could not save voice sound.");return;}
     board_brightness(c.brightness);board_volume(c.volume);
     board_camera_configure(c.camera_brightness,c.camera_contrast,c.camera_saturation,c.camera_hflip,c.camera_vflip);
     media_set_shuffle(c.music_shuffle);
@@ -703,6 +726,7 @@ static bool create_settings_ui(void)
     setup=panel_at(screen,0,0,1024,600,bg,0);
     lv_obj_set_style_bg_color(setup,col(0x12253b),0);
     label(setup,"Hector / Settings",24,12,&lv_font_montserrat_28,ink);
+    button(setup,"Voice sound",815,10,185,34,jump_voice_sound,NULL);
     form_info=label(setup,"",24,50,&lv_font_montserrat_14,muted);lv_obj_set_width(form_info,976);
     ap_status_label=label(setup,"",24,72,&lv_font_montserrat_14,accent);lv_obj_set_width(ap_status_label,976);
     fields=panel_at(setup,24,100,976,414,panel,12);
@@ -760,6 +784,17 @@ static bool create_settings_ui(void)
     label(fields,"Shuffle by default",480,1682,&lv_font_montserrat_20,ink);shuffle_switch=lv_switch_create(fields);lv_obj_set_pos(shuffle_switch,720,1680);
     button(fields,"Discover / select QNAP folders",8,1688,420,48,discover_qnap,NULL);
     label(fields,"For network playback the local Hector companion must be running. Credentials stay on your LAN.",8,1750,&lv_font_montserrat_14,muted);
+
+    label(fields,"VOICE SOUND",8,1800,&lv_font_montserrat_20,accent);
+    voice_pitch_label=label(fields,"Pitch / speed: 100%",8,1838,&lv_font_montserrat_14,muted);
+    voice_pitch_slider=lv_slider_create(fields);lv_obj_set_pos(voice_pitch_slider,8,1868);lv_obj_set_width(voice_pitch_slider,420);lv_slider_set_range(voice_pitch_slider,80,110);
+    voice_warmth_label=label(fields,"Warmth: 0%",480,1838,&lv_font_montserrat_14,muted);
+    voice_warmth_slider=lv_slider_create(fields);lv_obj_set_pos(voice_warmth_slider,480,1868);lv_obj_set_width(voice_warmth_slider,420);lv_slider_set_range(voice_warmth_slider,0,100);
+    lv_obj_add_event_cb(voice_pitch_slider,voice_slider_changed,LV_EVENT_VALUE_CHANGED,NULL);
+    lv_obj_add_event_cb(voice_warmth_slider,voice_slider_changed,LV_EVENT_VALUE_CHANGED,NULL);
+    label(fields,"Lower pitch also slows speech. Warmth softens high frequencies. Music is unaffected.",8,1903,&lv_font_montserrat_14,muted);
+    button(fields,"Apply voice sound",8,1934,300,48,apply_voice_sound,NULL);
+    button(fields,"Hector voice",322,1934,300,48,settings_job,(void*)JOB_TEST_VOICE);
 
     button(setup,"Back",24,530,160,50,show_home,NULL);
     button(setup,"Display check",198,530,190,50,open_display_test,NULL);
