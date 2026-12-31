@@ -16,9 +16,20 @@ run_stage() {
   else
     rc=$?
     printf '\n=== %s: FAILED (exit %s) ===\n' "$stage" "$rc" >&2
-    grep -inE '(^|[[:space:]])(fatal error:|error:|FAILED:|undefined reference|ninja:|Killed|Traceback|AssertionError|npm ERR!)' "$logfile" | tail -n 40 >&2 || true
-    printf '\n--- Final 80 lines of %s ---\n' "$stage" >&2
-    tail -n 80 "$logfile" >&2
+    # Strip terminal color codes before extracting diagnostics. Print the real
+    # errors LAST so a parallel bootloader build cannot bury them again.
+    local clean="$BUILD_TMP/$stage.clean.log" diagnostics="$BUILD_TMP/$stage.errors.log"
+    LC_ALL=C sed -E $'s/\033\\[[0-?]*[ -/]*[@-~]//g' "$logfile" > "$clean"
+    printf '\n--- Final 20 lines of %s ---\n' "$stage" >&2
+    tail -n 20 "$clean" | cut -c1-600 >&2
+    LC_ALL=C grep -inE '(^|[[:space:]])(fatal error:|error:|FAILED:|undefined reference|multiple definition|cannot find|ninja:|Killed|Traceback|AssertionError|CMake Error|npm ERR!|collect2:|ld:)' "$clean" > "$diagnostics" || true
+    printf '\n=== FIRST BUILD ERRORS (%s, exit %s) ===\n' "$stage" "$rc" >&2
+    if [[ -s "$diagnostics" ]]; then
+      head -n 24 "$diagnostics" | cut -c1-600 >&2
+    else
+      printf 'No compiler diagnostic matched; see the preceding stage output.\n' >&2
+    fi
+    printf '=== END BUILD ERRORS ===\n' >&2
     return "$rc"
   fi
 }
@@ -94,6 +105,17 @@ for option in \
   require_config "$option"
 done
 printf 'Validated V1.1 SDIO pin map and low-memory Hosted configuration.\n'
+# ESP-IDF's generated Ninja graph exposes these targets. Compile the external
+# JPEG project and the application component before starting the final link/
+# bootloader build, so each failure has its own diagnostic stage. Keep the
+# same compiler flags and final IDF verification; no warning is disabled.
+ninja -C build -t targets all > "$BUILD_TMP/targets.log"
+if grep -q '^jpegturbo_proj:' "$BUILD_TMP/targets.log"; then
+  run_stage jpeg_dependency cmake --build build --target jpegturbo_proj --parallel 2
+fi
+if grep -q '^__idf_main:' "$BUILD_TMP/targets.log"; then
+  run_stage app_sources cmake --build build --target __idf_main --parallel 3
+fi
 run_stage compile idf.py -B build build
 run_stage export python tools/export_web.py build web/firmware
 run_stage verify python tools/verify_release.py web/firmware

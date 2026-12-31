@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <time.h>
+#include <math.h>
 #include <stdatomic.h>
 #include "esp_lvgl_port.h"
 #include "esp_app_desc.h"
@@ -229,11 +230,12 @@ static void show_music_eq(lv_event_t *e)
         int y=104+(int)i*76;label(p,names[i],26,y,&lv_font_montserrat_20,ink);
         eq_values[i]=label(p,"0 dB",480,y,&lv_font_montserrat_20,accent);
         eq_sliders[i]=lv_slider_create(p);lv_obj_set_pos(eq_sliders[i],38,y+34);lv_obj_set_size(eq_sliders[i],540,12);lv_slider_set_range(eq_sliders[i],-6,6);
-        lv_slider_set_value(eq_sliders[i],eq_original[i],LV_ANIM_OFF);lv_obj_add_event_cb(eq_sliders[i],eq_slider_changed,LV_EVENT_VALUE_CHANGED,NULL);
+        lv_slider_set_value(eq_sliders[i],eq_original[i],LV_ANIM_OFF);
     }
     button(p,"Flat",26,333,178,42,eq_preset,(void*)0);button(p,"Warm",221,333,178,42,eq_preset,(void*)1);button(p,"Clear",416,333,178,42,eq_preset,(void*)2);
     eq_info=label(p,"Live preview",26,386,&lv_font_montserrat_14,muted);label_limit(eq_info,568);
     button(p,"Cancel",26,416,276,44,eq_close,(void*)0);button(p,"Save & close",318,416,276,44,eq_close,(void*)1);
+    for(unsigned i=0;i<3;i++)lv_obj_add_event_cb(eq_sliders[i],eq_slider_changed,LV_EVENT_VALUE_CHANGED,NULL);
     eq_slider_changed(NULL);
 }
 static void hide_keyboard(void){
@@ -559,8 +561,16 @@ static void weather_icon(lv_obj_t*p,weather_icon_t kind){
   if(kind==WX_FOG){for(int i=0;i<3;i++)panel_at(p,25+(i%2)*13,80+i*9,85-(i%2)*13,3,muted,2);}
  }
 }
+// Weather fields are validated by the parser, but never pass an unbounded
+// floating-point value to a small printf buffer. Keep the same units/rounding.
+static bool weather_round(float value, float min, float max, int scale, int *out)
+{
+    if (!isfinite(value) || value < min || value > max) return false;
+    *out = (int)lroundf(value * (float)scale);
+    return true;
+}
 static void weather_view(const weather_t*w){
- char b[120],part[64];
+ char b[120],part[64];int val;
  if(!w->available){
   label_limit(label(visualbox,w->city,2,0,&lv_font_montserrat_20,ink),580);
   lv_obj_t*notice=panel_at(visualbox,0,45,588,160,raised,14);weather_icon(notice,WX_UNKNOWN);
@@ -575,17 +585,26 @@ static void weather_view(const weather_t*w){
  lv_obj_set_style_bg_opa(weather_art,LV_OPA_TRANSP,0);
  weather_icon(weather_art,w->icon);
  label_limit(label(hero,w->city,145,7,&lv_font_montserrat_20,ink),425);
- snprintf(b,sizeof b,"%.1f C",w->temperature);label(hero,b,145,31,&lv_font_montserrat_36,ink);
+ if(weather_round(w->temperature,-100.0f,100.0f,10,&val)){
+  const unsigned mag=(unsigned)(val<0?-val:val);
+  snprintf(b,sizeof b,"%s%u.%u C",val<0?"-":"",mag/10U,mag%10U);
+ }else snprintf(b,sizeof b,"-- C");
+ label(hero,b,145,31,&lv_font_montserrat_36,ink);
  label_limit(label(hero,weather_condition(w->icon),146,79,&lv_font_montserrat_14,accent),205);
- b[0]=0;if(w->pressure_valid){snprintf(part,sizeof part,"%.0f hPa  ",w->pressure);strncat(b,part,sizeof b-strlen(b)-1);}if(w->aqi_valid){snprintf(part,sizeof part,"AQI %d",w->aqi);strncat(b,part,sizeof b-strlen(b)-1);}if(w->humidity_valid){snprintf(part,sizeof part,"%.0f%% RH",w->humidity);strncat(b,part,sizeof b-strlen(b)-1);}label_limit(label(hero,b,370,38,&lv_font_montserrat_14,muted),208);
- if(w->wind_valid){snprintf(b,sizeof b,"Wind %.0f km/h",w->wind);label_limit(label(hero,b,370,60,&lv_font_montserrat_14,muted),208);}if(w->feels_valid){snprintf(b,sizeof b,"Feels %.0f C",w->feels);label_limit(label(hero,b,370,w->wind_valid?81:60,&lv_font_montserrat_14,muted),208);}
+ b[0]=0;
+ if(w->pressure_valid&&weather_round(w->pressure,800.0f,1200.0f,1,&val)){snprintf(part,sizeof part,"%d hPa  ",val);strncat(b,part,sizeof b-strlen(b)-1);}
+ if(w->aqi_valid){snprintf(part,sizeof part,"AQI %d",w->aqi);strncat(b,part,sizeof b-strlen(b)-1);}
+ if(w->humidity_valid&&weather_round(w->humidity,0.0f,100.0f,1,&val)){snprintf(part,sizeof part,"%d%% RH",val);strncat(b,part,sizeof b-strlen(b)-1);}
+ label_limit(label(hero,b,370,38,&lv_font_montserrat_14,muted),208);
+ if(w->wind_valid&&weather_round(w->wind,0.0f,500.0f,1,&val)){snprintf(b,sizeof b,"Wind %d km/h",val);label_limit(label(hero,b,370,60,&lv_font_montserrat_14,muted),208);}
+ if(w->feels_valid&&weather_round(w->feels,-100.0f,100.0f,1,&val)){snprintf(b,sizeof b,"Feels %d C",val);label_limit(label(hero,b,370,w->wind_valid?81:60,&lv_font_montserrat_14,muted),208);}
  label_limit(label(visualbox,"NEXT 24 HOURS / 3H INTERVALS",2,143,&lv_font_montserrat_14,muted),360);label_limit(label(visualbox,w->stamp,372,143,&lv_font_montserrat_14,muted),212);
  for(unsigned i=0;i<WEATHER_POINTS;i++){
   const weather_point_t*f=&w->points[i];lv_obj_t*tile=panel_at(visualbox,i*74,166,68,124,raised,10);
   if (f->valid) { snprintf(b, sizeof b, "%02u:00", f->hour); }
   else { snprintf(b, sizeof b, "--:--"); }
   lv_obj_t*l=label(tile,b,0,9,&lv_font_montserrat_14,muted);lv_obj_set_width(l,68);lv_obj_set_style_text_align(l,LV_TEXT_ALIGN_CENTER,0);
-  if (f->valid) { snprintf(b, sizeof b, "%.0f C", f->temperature); }
+  if (f->valid&&weather_round(f->temperature,-100.0f,100.0f,1,&val)) { snprintf(b, sizeof b, "%d C", val); }
   else { snprintf(b, sizeof b, "--"); }
   l=label(tile,b,0,35,&lv_font_montserrat_20,ink);lv_obj_set_width(l,68);lv_obj_set_style_text_align(l,LV_TEXT_ALIGN_CENTER,0);
   if (f->rain_valid) { snprintf(b, sizeof b, "P %u%%", f->rain); }

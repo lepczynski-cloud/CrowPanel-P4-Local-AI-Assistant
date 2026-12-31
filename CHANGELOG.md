@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.9
+
+- Harden build ordering for the external JPEG dependency, compile application sources separately when the generated targets are available, and print the first real compiler errors at the end of a failed stage.
+- Avoid unsafe NAS folder truncation and unbounded floating-point formatting in weather labels; initialize the complete equalizer interface before attaching callbacks.
+- Keep the 0.4.8 LocalAI dashboard, seek, equalizer, progressive JPEG support, hardware drivers, partition layout and saved settings.
+
 ## 0.4.8
 
 - Read LocalAI resources, loaded models and version directly using the configured server address. The companion is optional for the dashboard; no additional service is required. Handle missing GPU and partial API data without fabricating metrics.

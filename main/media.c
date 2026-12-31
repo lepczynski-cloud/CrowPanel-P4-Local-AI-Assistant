@@ -110,8 +110,14 @@ bool media_folder_at(unsigned index, char *out, size_t cap)
 {
     if (!out || !cap || !lock) return false;
     take();
-    const bool ok = kind == LIB_NAS_FOLDERS && index < count;
-    if (ok) snprintf(out, cap, "%s", browse[index].path[0] ? browse[index].path : browse[index].title);
+    bool ok = kind == LIB_NAS_FOLDERS && index < count;
+    if (ok) {
+        const char *path = browse[index].path[0] ? browse[index].path : browse[index].title;
+        size_t len = strlen(path);
+        if (len >= cap) ok = false;
+        else memcpy(out, path, len + 1);
+    }
+    if (!ok) out[0] = '\0';
     give();
     return ok;
 }
