@@ -25,7 +25,7 @@ static void publish(view_kind_t kind,const char *title,const card_t *cards,unsig
 }
 void visual_clear(void){publish(VIEW_CHAT,"",NULL,0,NULL);}
 void visual_cards(const char *title,const card_t *cards,unsigned count){publish(VIEW_CARDS,title,cards,count,NULL);}
-void visual_gallery(const card_t *cards,unsigned count){publish(VIEW_GALLERY,"Pictures on microSD",cards,count,NULL);}
+void visual_gallery(const char *title,const card_t *cards,unsigned count){publish(VIEW_GALLERY,title,cards,count,NULL);}
 void visual_clock(void){publish(VIEW_CLOCK,"Local time",NULL,0,NULL);}
 void visual_weather(const weather_t *w){if(!visual_mutex)return;xSemaphoreTake(visual_mutex,portMAX_DELAY);visual.kind=VIEW_WEATHER;visual.revision++;visual.weather=*w;snprintf(visual.title,sizeof visual.title,"Weather");xSemaphoreGive(visual_mutex);}
 bool visual_weather_active(void){if(!visual_mutex)return false;xSemaphoreTake(visual_mutex,portMAX_DELAY);bool active=visual.kind==VIEW_WEATHER;xSemaphoreGive(visual_mutex);return active;}

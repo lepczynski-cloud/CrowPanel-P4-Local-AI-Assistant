@@ -38,6 +38,9 @@ static bool ui_memory_available(const char *stage)
 // A persistent music dock sits below the assistant and context cards.
 static lv_obj_t *screen,*home,*setup,*keyboard,*fields,*status,*result,*ring,*core,*context,*chatbox,*visualbox,*musicbox,*musiclist,*context_title,*clock_label,*timer_label,*wake_label,*music_title,*music_status,*music_toggle_label,*list_info,*yesbtn,*nobtn,*talkbtn,*visionbtn,*music_toggle,*connect_button,*volume_slider,*brightness_slider,*speak_switch,*lang_switch,*wake_switch,*form_info,*ap_status_label,*canvas,*diagnostic_canvas,*bigclock,*bars[10];
 static lv_obj_t *music_shuffle_label,*volume_value_label,*sd_status_label,*editing_field;
+static lv_obj_t *seek_back_button,*seek_forward_button,*eq_overlay,*eq_sliders[3],*eq_values[3],*eq_info;
+static lv_obj_t *resume_yes,*resume_no,*healthbtn;
+static int eq_original[3];
 static lv_obj_t *diagnostic,*diagnostic_text,*diagnostic_content,*diagnostic_save,*diagnostic_retake,*diagnostic_capture,*diagnostic_gallery,*diagnostic_back;
 static lv_obj_t *photo_save,*photo_retake,*clear_button,*picture_action;
 static bool diagnostic_open,diagnostic_visual,diagnostic_visual_ready;
@@ -192,6 +195,47 @@ static void on_volume_adjust(lv_event_t*e){
     if(settings_save(&cfg)){board_volume(cfg.volume);char text[48];snprintf(text,sizeof text,"Volume %d%%",cfg.volume);update_label(volume_value_label,text);}
 }
 static void on_shuffle_toggle(lv_event_t*e){(void)e;submit(JOB_SHUFFLE,media_shuffle_enabled()?"0":"1");}
+static void eq_slider_changed(lv_event_t *e)
+{
+    (void)e;
+    int v[3];for(unsigned i=0;i<3;i++){v[i]=(int)lv_slider_get_value(eq_sliders[i]);lv_label_set_text_fmt(eq_values[i],"%+d dB",v[i]);}
+    music_eq_set(v[0],v[1],v[2]);
+    update_label(eq_info,"Live preview | Save to remember these settings");
+}
+static void eq_preset(lv_event_t *e)
+{
+    static const int presets[3][3]={{0,0,0},{3,0,-3},{-2,2,3}};
+    unsigned n=(unsigned)(uintptr_t)lv_event_get_user_data(e);if(n>=3)return;
+    for(unsigned i=0;i<3;i++)lv_slider_set_value(eq_sliders[i],presets[n][i],LV_ANIM_OFF);
+    eq_slider_changed(NULL);
+}
+static void eq_close(lv_event_t *e)
+{
+    bool save=(uintptr_t)lv_event_get_user_data(e)!=0;
+    if(save&&!music_eq_save()){update_label(eq_info,"Could not save. Try again or cancel.");return;}
+    if(!save)music_eq_set(eq_original[0],eq_original[1],eq_original[2]);
+    lv_obj_delete(eq_overlay);eq_overlay=NULL;
+}
+static void show_music_eq(lv_event_t *e)
+{
+    (void)e;if(eq_overlay)return;
+    music_eq_get(&eq_original[0],&eq_original[1],&eq_original[2]);
+    eq_overlay=panel_at(screen,0,0,1024,600,bg,0);lv_obj_set_style_bg_opa(eq_overlay,LV_OPA_80,0);lv_obj_add_flag(eq_overlay,LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *p=panel_at(eq_overlay,202,61,620,478,panel,22);outline(p,edge,2);
+    label(p,"MUSIC SOUND",26,20,&lv_font_montserrat_28,ink);
+    label(p,"Three-band tone control | Music only",26,62,&lv_font_montserrat_14,muted);
+    static const char *names[]={"Bass","Mid","Treble"};
+    for(unsigned i=0;i<3;i++){
+        int y=104+(int)i*76;label(p,names[i],26,y,&lv_font_montserrat_20,ink);
+        eq_values[i]=label(p,"0 dB",480,y,&lv_font_montserrat_20,accent);
+        eq_sliders[i]=lv_slider_create(p);lv_obj_set_pos(eq_sliders[i],38,y+34);lv_obj_set_size(eq_sliders[i],540,12);lv_slider_set_range(eq_sliders[i],-6,6);
+        lv_slider_set_value(eq_sliders[i],eq_original[i],LV_ANIM_OFF);lv_obj_add_event_cb(eq_sliders[i],eq_slider_changed,LV_EVENT_VALUE_CHANGED,NULL);
+    }
+    button(p,"Flat",26,333,178,42,eq_preset,(void*)0);button(p,"Warm",221,333,178,42,eq_preset,(void*)1);button(p,"Clear",416,333,178,42,eq_preset,(void*)2);
+    eq_info=label(p,"Live preview",26,386,&lv_font_montserrat_14,muted);label_limit(eq_info,568);
+    button(p,"Cancel",26,416,276,44,eq_close,(void*)0);button(p,"Save & close",318,416,276,44,eq_close,(void*)1);
+    eq_slider_changed(NULL);
+}
 static void hide_keyboard(void){
     if(!keyboard||!fields)return;
     lv_keyboard_set_textarea(keyboard,NULL);
@@ -578,10 +622,16 @@ static lv_obj_t *picture_canvas(lv_obj_t *parent){
     lv_obj_t *c=lv_canvas_create(parent);lv_canvas_set_buffer(c,image_rgb,PIC_W,PIC_H,LV_COLOR_FORMAT_RGB888);lv_obj_set_pos(c,0,0);return c;
 }
 static void on_picture(lv_event_t *e){char b[12];snprintf(b,sizeof b,"%u",(unsigned)(uintptr_t)lv_event_get_user_data(e));submit(JOB_SD_PICTURE_SELECT,b);}
+static void on_gallery_page(lv_event_t *e){submit(JOB_SD_PICTURE_PAGE,(intptr_t)lv_event_get_user_data(e)<0?"-1":"1");}
 static void gallery_rows(lv_obj_t *parent,const visual_t *v){
+    label_limit(label(parent,v->title,2,8,&lv_font_montserrat_14,muted),386);
+    lv_obj_t *prev=button(parent,"<",430,0,72,32,on_gallery_page,(void*)(intptr_t)-1);
+    lv_obj_t *next=button(parent,">",510,0,72,32,on_gallery_page,(void*)(intptr_t)1);
+    disabled(prev,!strncmp(v->title,"Pictures 1-",11));disabled(next,strstr(v->title," | more")==NULL);
     for(unsigned i=0;i<v->count&&i<6;i++){
-        lv_obj_t *b=button(parent,"",0,i*47,588,43,on_picture,(void*)(uintptr_t)i);
-        lv_obj_t *l=lv_obj_get_child(b,0);lv_label_set_text(l,v->cards[i].value);label_limit(l,554);lv_obj_align(l,LV_ALIGN_LEFT_MID,12,0);
+        lv_obj_t *b=button(parent,"",0,36+i*42,588,39,on_picture,(void*)(uintptr_t)i);
+        lv_obj_t *l=lv_obj_get_child(b,0);lv_label_set_text(l,v->cards[i].value);label_limit(l,486);lv_obj_align(l,LV_ALIGN_LEFT_MID,92,0);
+        label(b,v->cards[i].label,12,12,&lv_font_montserrat_14,accent);
     }
 }
 static void diagnostic_render(const visual_t *v){
@@ -639,6 +689,7 @@ static void timer_cb(lv_timer_t*t)
         snprintf(stat,sizeof stat,"%s  |  %02u:%02u  |  SD %llu MB free%s",media.active?"PLAYING":media.paused?"PAUSED":"STOPPED",media.position/60,media.position%60,free_mb,media.shuffle?"  |  SHUFFLE":"");
     }else snprintf(stat,sizeof stat,"%s  |  %02u:%02u%s",media.active?"PLAYING":media.paused?"PAUSED":"STOPPED",media.position/60,media.position%60,media.shuffle?"  |  SHUFFLE":"");
     update_label(music_status,stat);update_label(lv_obj_get_child(music_toggle,0),media.active?"Pause":"Play");update_label(music_shuffle_label,media.shuffle?"Shuffle on":"Shuffle off");
+    disabled(seek_back_button,is_busy_now||!media.title[0]);disabled(seek_forward_button,is_busy_now||!media.title[0]);
     motion_busy=is_busy_now;motion_playing=media.active;motion_level=media.level>100?100:media.level;
     settings_t cfg;settings_get(&cfg);char value[48];snprintf(value,sizeof value,"Vol %d%%",cfg.volume);update_label(volume_value_label,value);
     char wake[100];snprintf(wake,sizeof wake,"%s",media.active?"WAKE OFF DURING MUSIC":setup_open?"MIC DISABLED IN SETTINGS":is_busy_now?"WAKE SUSPENDED":cfg.wake_enabled?"WAKE MODE ENABLED":"PUSH TO TALK");update_label(wake_label,wake);
@@ -655,7 +706,11 @@ static void timer_cb(lv_timer_t*t)
             if(diagnostic_open&&diagnostic_canvas)lv_obj_invalidate(diagnostic_canvas);
         }else render_visual(&visual);
     }
-    if(pending&&!photo_confirmation_pending()){if(music_open){music_open=false;display_context();}if(last_kind!=VIEW_CHAT){last_kind=VIEW_CHAT;display_context();}}
+    const bool keep_visual=resume_confirmation_pending()&&!music_open&&last_kind!=VIEW_CHAT;
+    if(pending&&!photo_confirmation_pending()&&!keep_visual){if(music_open){music_open=false;display_context();}if(last_kind!=VIEW_CHAT){last_kind=VIEW_CHAT;display_context();}}
+    hidden(resume_yes,!keep_visual);hidden(resume_no,!keep_visual);hidden(visionbtn,keep_visual);hidden(healthbtn,keep_visual);
+    disabled(resume_yes,is_busy_now&&!speech_interruptible);disabled(resume_no,is_busy_now&&!speech_interruptible);
+    if(keep_visual)update_label(wake_label,"RESUME MUSIC?");
     if(photo_confirmation_pending()&&latest_visual.kind==VIEW_PICTURE&&!music_open){last_kind=VIEW_PICTURE;display_context();}
     if(!pending&&photo_save&&!lv_obj_has_flag(photo_save,LV_OBJ_FLAG_HIDDEN))display_context();
     disabled(photo_save,is_busy_now);disabled(photo_retake,is_busy_now);
@@ -682,7 +737,7 @@ static void timer_cb(lv_timer_t*t)
 static void motion_cb(lv_timer_t *timer)
 {
     (void)timer;
-    if(setup_open||display_test_open)return;
+    if(setup_open||display_test_open||eq_overlay)return;
     motion_phase=(motion_phase+(motion_busy?6U:3U))%360U;
     for(unsigned i=0;i<3;i++){
         int angle=(int)((motion_phase+i*120U)%360U);
@@ -735,7 +790,8 @@ style(screen,bg,0);home=panel_at(screen,0,0,1024,600,bg,0);lv_obj_set_style_bg_c
  status=label(left,"BOOT",14,225,&lv_font_montserrat_20,accent);lv_obj_set_width(status,292);lv_obj_set_style_text_align(status,LV_TEXT_ALIGN_CENTER,0);
  wake_label=label(left,"PUSH TO TALK",14,252,&lv_font_montserrat_14,muted);lv_obj_set_width(wake_label,292);lv_obj_set_style_text_align(wake_label,LV_TEXT_ALIGN_CENTER,0);
  talkbtn=button(left,"Talk to Hector",16,279,288,46,on_job,(void*)JOB_VOICE);lv_obj_set_style_bg_color(talkbtn,col(0x17606b),0);outline(talkbtn,0x3c9ba8,1);
- visionbtn=button(left,"Camera",16,332,140,31,on_job,(void*)JOB_TEST_CAMERA);button(left,"Health",164,332,140,31,on_job,(void*)JOB_HEALTH);
+ visionbtn=button(left,"Camera",16,332,140,31,on_job,(void*)JOB_TEST_CAMERA);healthbtn=button(left,"Health",164,332,140,31,on_job,(void*)JOB_HEALTH);
+ resume_yes=button(left,"Resume",16,332,140,31,on_job,(void*)JOB_YES);resume_no=button(left,"Keep paused",164,332,140,31,on_job,(void*)JOB_NO);hidden(resume_yes,true);hidden(resume_no,true);
  ui_heap_checkpoint("assistant card created");
  context=panel_at(home,362,90,638,366,panel,22);outline(context,edge,1);context_title=label(context,"CONVERSATION",23,16,&lv_font_montserrat_14,accent);panel_at(context,24,42,588,1,edge,0);location_button=button(context,"Location",387,8,126,36,show_location,NULL);hidden(location_button,true);clear_button=button(context,"Clear",523,8,90,36,on_job,(void*)JOB_CLEAR);
  photo_save=button(context,"Save photo",365,8,132,36,on_job,(void*)JOB_YES);photo_retake=button(context,"Retake",503,8,110,36,on_job,(void*)JOB_NO);hidden(photo_save,true);hidden(photo_retake,true);
@@ -748,12 +804,17 @@ style(screen,bg,0);home=panel_at(screen,0,0,1024,600,bg,0);lv_obj_set_style_bg_c
  ui_heap_checkpoint("context cards created");
  lv_obj_t*dock=panel_at(home,24,470,976,108,panel,22);lv_obj_set_style_bg_color(dock,col(0x1a3047),0);outline(dock,edge,1);
  lv_obj_t*art=panel_at(dock,16,20,64,64,0x274763,15);lv_obj_set_style_bg_color(art,col(0x3a6289),0);lv_obj_t*note=label(art,LV_SYMBOL_AUDIO,0,0,&lv_font_montserrat_28,accent);lv_obj_center(note);
- label(dock,"NOW PLAYING",95,11,&lv_font_montserrat_14,muted);music_title=label(dock,"No track selected",94,33,&lv_font_montserrat_20,ink);label_limit(music_title,230);music_status=label(dock,"STOPPED",95,63,&lv_font_montserrat_14,muted);label_limit(music_status,230);
- for(int i=0;i<10;i++){bars[i]=lv_bar_create(dock);lv_obj_set_pos(bars[i],336+i*7,25);lv_obj_set_size(bars[i],5,60);lv_bar_set_range(bars[i],0,100);lv_bar_set_value(bars[i],0,LV_ANIM_OFF);lv_obj_set_style_bg_color(bars[i],col(raised),0);lv_obj_set_style_bg_color(bars[i],col(i<5?accent:blue),LV_PART_INDICATOR);lv_obj_set_style_radius(bars[i],4,LV_PART_INDICATOR);}
- button(dock,"-",412,24,42,60,on_volume_adjust,(void*)(intptr_t)-10);volume_value_label=label(dock,"Vol 55%",456,45,&lv_font_montserrat_14,muted);lv_obj_set_width(volume_value_label,64);lv_obj_set_style_text_align(volume_value_label,LV_TEXT_ALIGN_CENTER,0);button(dock,"+",522,24,42,60,on_volume_adjust,(void*)(intptr_t)10);
- button(dock,"Prev",572,24,62,60,on_job,(void*)JOB_PREVIOUS);music_toggle=button(dock,"Play",640,24,76,60,on_play,NULL);lv_obj_set_style_bg_color(music_toggle,col(0x225d70),0);outline(music_toggle,0x3c8d9b,1);button(dock,"Next",722,24,62,60,on_job,(void*)JOB_NEXT);
- lv_obj_t *shuffle=button(dock,"Shuffle off",790,24,81,60,on_shuffle_toggle,NULL);music_shuffle_label=lv_obj_get_child(shuffle,0);lv_obj_set_style_text_font(music_shuffle_label,&lv_font_montserrat_14,0);lv_obj_set_width(music_shuffle_label,74);lv_label_set_long_mode(music_shuffle_label,LV_LABEL_LONG_WRAP);lv_obj_set_style_text_align(music_shuffle_label,LV_TEXT_ALIGN_CENTER,0);
- lv_obj_t*lib=button(dock,"Library",877,24,81,60,on_music,NULL);music_toggle_label=lv_obj_get_child(lib,0);lv_obj_set_style_text_font(music_toggle_label,&lv_font_montserrat_14,0);lv_obj_set_width(music_toggle_label,74);lv_label_set_long_mode(music_toggle_label,LV_LABEL_LONG_WRAP);lv_obj_set_style_text_align(music_toggle_label,LV_TEXT_ALIGN_CENTER,0);
+ label(dock,"NOW PLAYING",95,11,&lv_font_montserrat_14,muted);music_title=label(dock,"No track selected",94,33,&lv_font_montserrat_20,ink);label_limit(music_title,214);music_status=label(dock,"STOPPED",95,63,&lv_font_montserrat_14,muted);label_limit(music_status,214);
+ for(int i=0;i<10;i++){bars[i]=lv_bar_create(dock);lv_obj_set_pos(bars[i],314+i*5,25);lv_obj_set_size(bars[i],3,60);lv_bar_set_range(bars[i],0,100);lv_bar_set_value(bars[i],0,LV_ANIM_OFF);lv_obj_set_style_bg_color(bars[i],col(raised),0);lv_obj_set_style_bg_color(bars[i],col(i<5?accent:blue),LV_PART_INDICATOR);lv_obj_set_style_radius(bars[i],3,LV_PART_INDICATOR);}
+ button(dock,"Prev",380,8,65,43,on_job,(void*)JOB_PREVIOUS);
+ seek_back_button=button(dock,"-15s",451,8,65,43,on_job,(void*)JOB_SEEK_BACK);
+ music_toggle=button(dock,"Play",522,8,85,43,on_play,NULL);lv_obj_set_style_bg_color(music_toggle,col(0x225d70),0);outline(music_toggle,0x3c8d9b,1);
+ seek_forward_button=button(dock,"+15s",613,8,65,43,on_job,(void*)JOB_SEEK_FORWARD);
+ button(dock,"Next",684,8,65,43,on_job,(void*)JOB_NEXT);
+ lv_obj_t *shuffle=button(dock,"Shuffle off",755,8,95,43,on_shuffle_toggle,NULL);music_shuffle_label=lv_obj_get_child(shuffle,0);lv_obj_set_style_text_font(music_shuffle_label,&lv_font_montserrat_14,0);lv_obj_set_width(music_shuffle_label,90);lv_label_set_long_mode(music_shuffle_label,LV_LABEL_LONG_WRAP);lv_obj_set_style_text_align(music_shuffle_label,LV_TEXT_ALIGN_CENTER,0);
+ lv_obj_t*lib=button(dock,"Library",856,8,102,43,on_music,NULL);music_toggle_label=lv_obj_get_child(lib,0);lv_obj_set_style_text_font(music_toggle_label,&lv_font_montserrat_14,0);lv_obj_set_width(music_toggle_label,92);lv_label_set_long_mode(music_toggle_label,LV_LABEL_LONG_WRAP);lv_obj_set_style_text_align(music_toggle_label,LV_TEXT_ALIGN_CENTER,0);
+ button(dock,"-",380,57,52,43,on_volume_adjust,(void*)(intptr_t)-10);volume_value_label=label(dock,"Vol 55%",438,70,&lv_font_montserrat_14,muted);lv_obj_set_width(volume_value_label,104);lv_obj_set_style_text_align(volume_value_label,LV_TEXT_ALIGN_CENTER,0);button(dock,"+",548,57,52,43,on_volume_adjust,(void*)(intptr_t)10);
+ button(dock,"Sound",612,57,140,43,show_music_eq,NULL);button(dock,"Photos",758,57,200,43,on_job,(void*)JOB_SD_PICTURES);
  ui_heap_checkpoint("music dock created");
  if(lv_mem_test()!=LV_RESULT_OK){
      ESP_LOGE(UI_TAG,"LVGL heap integrity failure before loading home");

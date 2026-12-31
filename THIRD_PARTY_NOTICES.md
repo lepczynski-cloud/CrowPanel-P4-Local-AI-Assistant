@@ -13,9 +13,9 @@ Project code and site structure build on Wojciech Lepczyński's existing MIT-lic
 - https://python-pillow.github.io/
 - https://github.com/jborean93/smbprotocol
 
-## Espressif JPEG fallback decoder
+## JPEG decoder
 
-- [esp_jpeg](https://components.espressif.com/components/espressif/esp_jpeg), Apache License 2.0, provides scaled software decoding when an on-card JPEG is too large or unsuitable for the ESP32-P4 hardware decoder.
+The on-card JPEG preview uses [espressif/libjpeg-turbo](https://components.espressif.com/components/espressif/libjpeg-turbo), version 3.2.0~1, under the IJG and BSD-3-Clause licenses. This software is based in part on the work of the Independent JPEG Group. The upstream project and license notices are available at [libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo).
 
 ## Weather data
 

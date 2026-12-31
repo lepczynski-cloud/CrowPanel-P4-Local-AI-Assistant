@@ -66,6 +66,7 @@ void state_read(char*s,char*t,bool*b){xSemaphoreTake(state_mutex,portMAX_DELAY);
 void wake_suspend(bool s){atomic_store(&wake_suspended,s);}
 bool confirmation_pending(void){return atomic_load(&pending_action)!=CONFIRM_NONE;}
 bool photo_confirmation_pending(void){return atomic_load(&pending_action)==CONFIRM_PHOTO;}
+bool resume_confirmation_pending(void){return atomic_load(&pending_action)==CONFIRM_RESUME_MUSIC;}
 // Only canonical dotted-decimal IPv4 in the three RFC1918 ranges.
 // Independent of the socket headers and lwIP compatibility macros.
 bool local_ip(const char *s)
@@ -827,20 +828,18 @@ static bool command(const settings_t*s,const command_t*c,char*out,size_t cap,boo
    }
    break;
  case CMD_WEATHER_CHOOSE:waiting_weather_city=true;set_confirmation(CONFIRM_WEATHER_DEFAULT);snprintf(out,cap,"Use your default location, %.63s, or tell me another city?",s->weather_city);break;
- case CMD_DASHBOARD:visual_clear();companion_dashboard(s,out,cap);break;
+ case CMD_DASHBOARD:visual_clear();if(!ai_dashboard(s,out,cap)&&strlen(s->companion_token)>=16)companion_dashboard(s,out,cap);break;
  case CMD_SD_STATUS:visual_clear();storage_status_cards(out,cap);break;
- case CMD_SD_PICTURES:visual_clear();storage_list_pictures(c->argument,out,cap);break;
+ case CMD_SD_PICTURES:camera_preview_stop(false);visual_clear();storage_list_pictures(c->argument,out,cap);break;
  case CMD_SAVE_PHOTO:storage_save_camera_photo(out,cap);break;
  case CMD_CAMERA_PREVIEW:capture_preview(out,cap);break;
  case CMD_CAMERA_STOP:camera_preview_stop(true);snprintf(out,cap,"Camera preview stopped.");break;
  case CMD_CAPTURE_PHOTO:if(!capture_photo(out,cap))cancel_confirmation();break;
  case CMD_PICTURE:
-   visual_clear();
+   camera_preview_stop(false);visual_clear();
    if(c->argument[0]){
-     if(!storage_show_picture(c->argument,out,cap)&&strstr(out,"No matching JPEG")&&s->companion_token[0])companion_picture(s,c->argument,out,cap);
-   }else if(!storage_list_pictures(NULL,out,cap)){
-     snprintf(out,cap,"Which picture? Say show picture followed by its file name.");
-   }
+     if(!storage_show_picture(c->argument,out,cap)&&strstr(out,"No matching JPEG")&&strlen(s->companion_token)>=16)companion_picture(s,c->argument,out,cap);
+   }else storage_list_pictures(NULL,out,cap);
    break;
  case CMD_VISION:*vision=true;return true;
  case CMD_PLAY:{if(!c->argument[0])media_play_default(s,out,cap);else media_start(s,s->music_network_default?LIB_TRACKS:LIB_SD,c->argument,true,out,cap);break;}
@@ -876,11 +875,13 @@ static void handle(job_t*j,char*answer)
  if(j->kind==JOB_TEST_CAMERA){visual_clear();report("CAMERA LIVE","Starting the SC2336 live preview.",true);capture_preview(answer,ANSWER_MAX);reply(s,answer,false);return;}
  if(j->kind==JOB_CAMERA_STOP){camera_preview_stop(true);reply(s,"Camera preview stopped.",false);return;}
  if(j->kind==JOB_CAPTURE_PHOTO){cancel_confirmation();camera_preview_stop(false);visual_clear();if(!capture_photo(answer,ANSWER_MAX))cancel_confirmation();reply(s,answer,false);return;}
- if(j->kind==JOB_SD_PICTURE_SELECT){storage_select_picture((unsigned)strtoul(j->prompt,NULL,10),answer,ANSWER_MAX);reply(s,answer,false);return;}
+ if(j->kind==JOB_SD_PICTURE_PAGE){storage_picture_page(atoi(j->prompt),answer,ANSWER_MAX);reply(s,answer,false);return;}
+ if(j->kind==JOB_SEEK_BACK||j->kind==JOB_SEEK_FORWARD){bool ok=media_seek(s,j->kind==JOB_SEEK_BACK?-15:15);reply(s,ok?"Playback position changed.":"Select a playable track first.",false);return;}
+ if(j->kind==JOB_SD_PICTURE_SELECT){camera_preview_stop(false);if(!storage_select_picture((unsigned)strtoul(j->prompt,NULL,10),answer,ANSWER_MAX))visual_clear();reply(s,answer,false);return;}
  if(j->kind==JOB_SD_REFRESH){bool ok=storage_refresh();storage_status_t sd;storage_status(&sd);if(ok)snprintf(answer,ANSWER_MAX,"Card refreshed: %u songs, %u pictures.",sd.music_count,sd.picture_count);else snprintf(answer,ANSWER_MAX,"Card not readable. Power off before reseating the card.");reply(s,answer,false);return;}
  if(j->kind==JOB_TEST_VOICE){if(!s->host[0]||!ensure_network(s)){reply(s,"Configure LocalAI and Wi-Fi before testing Hector's voice.",false);return;}const char *phrase=s->polish?"Hector gotowy. System glosowy dziala prawidlowo.":"Hector online. Voice system operational.";report("VOICE TEST",phrase,true);if(ai_speak(s,phrase))reply(s,"Voice test completed.",false);else{snprintf(answer,ANSWER_MAX,"Voice test failed: %.180s",ai_last_error());reply(s,answer,false);}return;}
  if(j->kind==JOB_SD_STATUS){visual_clear();storage_status_cards(answer,ANSWER_MAX);reply(s,answer,false);return;}
- if(j->kind==JOB_SD_PICTURES){visual_clear();storage_list_pictures(j->prompt,answer,ANSWER_MAX);reply(s,answer,false);return;}
+ if(j->kind==JOB_SD_PICTURES){camera_preview_stop(false);visual_clear();storage_list_pictures(j->prompt,answer,ANSWER_MAX);reply(s,answer,false);return;}
  if(j->kind==JOB_SAVE_PHOTO){storage_save_camera_photo(answer,ANSWER_MAX);reply(s,answer,false);return;}
  if(j->kind==JOB_SHUFFLE){bool enabled=j->prompt[0]?atoi(j->prompt)!=0:!media_shuffle_enabled();settings_t next=*s;next.music_shuffle=enabled;if(settings_save(&next)){media_set_shuffle(enabled);snprintf(answer,ANSWER_MAX,"Shuffle %s.",enabled?"enabled":"disabled");}else snprintf(answer,ANSWER_MAX,"Shuffle setting could not be saved.");reply(&next,answer,false);return;}
  if(j->kind==JOB_CONNECT){cancel_confirmation();waiting_weather_city=false;report("CONNECTING","Connecting to your local network.",true);board_volume(s->volume);board_brightness(s->brightness);board_camera_configure(s->camera_brightness,s->camera_contrast,s->camera_saturation,s->camera_hflip,s->camera_vflip);media_set_shuffle(s->music_shuffle);ai_clear_history();if(wifi_start(s)){companion_clock(s);report("CONNECTING","Loading weather for your location.",true);weather_show(s,answer,ANSWER_MAX);if(s->host[0])greet(s);else reply(s,answer[0]?answer:"Wi-Fi connected. LocalAI is optional for weather.",false);}else{setup_ap_start();char info[180];setup_ap_describe(info,sizeof info);report("OFFLINE",info,false);}return;}
@@ -1057,6 +1058,7 @@ void app_main(void)
 
     settings_load();
     voice_profile_load();
+    music_eq_load();
     ESP_LOGI(TAG, "Settings loaded; main task stack high-water mark=%u bytes",
              (unsigned)uxTaskGetStackHighWaterMark(NULL));
     board_camera_configure(settings.camera_brightness,settings.camera_contrast,settings.camera_saturation,

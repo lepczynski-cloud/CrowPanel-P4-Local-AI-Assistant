@@ -76,6 +76,34 @@ cleaned:
     }
     c->kind=k;n=strlen(text);if(n>=sizeof c->argument)n=sizeof c->argument-1;memcpy(c->argument,text,n);c->argument[n]=0;return true;
 }
+// A gallery command is a local action, even with polite wording or an SD suffix.
+static bool picture_request(command_t *c,const char *s)
+{
+    static const char *verbs[]={"show me","show","display","open","browse","list","find","let me see","pokaz mi","pokaz","wyswietl mi","wyswietl","otworz","przegladaj","lista"};
+    const char *q=NULL;
+    for(size_t i=0;i<sizeof verbs/sizeof verbs[0];i++)if(prefix(s,verbs[i])){q=s+strlen(verbs[i]);while(*q==' ')q++;break;}
+    if(!q||!*q)return false;
+    static const char *determiners[]={"the","my","all","some","a","an","saved","local","list of","moje","wszystkie","jakies","zapisane"};
+    for(unsigned i=0;i<4;i++){bool found=false;for(size_t j=0;j<sizeof determiners/sizeof determiners[0];j++)if(prefix(q,determiners[j])&&q[strlen(determiners[j])]==' '){q+=strlen(determiners[j])+1;found=true;break;}if(!found)break;}
+    static const char *nouns[]={"pictures","photos","images","picture","photo","image","gallery","zdjecia","zdjecie","obrazki","obrazy","obraz","fotki","fotke","galerie","galeria"};
+    const char *rest=NULL;
+    for(size_t i=0;i<sizeof nouns/sizeof nouns[0];i++)if(prefix(q,nouns[i])){rest=q+strlen(nouns[i]);while(*rest==' ')rest++;break;}
+    if(!rest)return false;
+    // Strip source suffixes, including possessive and Polish variants.
+    char name[256];size_t n=strlen(rest);if(n>=sizeof name)n=sizeof name-1;memcpy(name,rest,n);name[n]=0;
+    static const char *sources[]={"from my micro sd card","from the micro sd card","from micro sd card","from my microsd card","from the microsd card","from microsd card","from my sd card","from the sd card","from sd card","from my micro sd","from the micro sd","from micro sd","from my microsd","from the microsd","from microsd","from my sd","from the sd","from my memory card","from the memory card","from memory card","on my micro sd card","on the micro sd card","on micro sd card","on my sd card","on the sd card","on sd card","on my microsd card","on the microsd card","on microsd card","on my microsd","on the microsd","on microsd","on micro sd","on sd","on my card","on the card","on card","on my sd","on the sd","from my card","from the card","from card","z mojej karty micro sd","z mojej karty microsd","z mojej karty sd","z mojej karty pamieci","z mojej karty","z karty micro sd","z karty microsd","z karty sd","z karty pamieci","z karty","na karcie micro sd","na karcie microsd","na karcie sd","na karcie","from sd"};
+    for(size_t i=0;i<sizeof sources/sizeof sources[0];i++){
+        size_t len=strlen(name),k=strlen(sources[i]);
+        if(len>=k&&!strcmp(name+len-k,sources[i])&&(len==k||name[len-k-1]==' ')){name[len==k?0:len-k-1]=0;break;}
+    }
+    static const char *leads[]={"named","called","number","numer","of","o nazwie"};
+    for(size_t i=0;i<sizeof leads/sizeof leads[0];i++)if(prefix(name,leads[i])&&name[strlen(leads[i])]==' '){size_t skip=strlen(leads[i])+1;memmove(name,name+skip,strlen(name+skip)+1);break;}
+    if(!name[0]){c->kind=CMD_SD_PICTURES;return true;}
+    static const char *english_numbers[]={"one","two","three","four","five","six","seven","eight","nine"};
+    for(unsigned i=0;i<sizeof english_numbers/sizeof english_numbers[0];i++)if(!strcmp(name,english_numbers[i])){name[0]=(char)('1'+i);name[1]=0;break;}
+    c->kind=CMD_PICTURE;memcpy(c->argument,name,strlen(name)+1);return true;
+}
+
 command_t parse_command(const char*text){char s[384];normalize(text,s,sizeof s);command_t c={0};
  // Strip a conversational address or polite modifier, without matching an
  // arbitrary sentence containing the name. Never execute model-generated text.
@@ -115,7 +143,7 @@ command_t parse_command(const char*text){char s[384];normalize(text,s,sizeof s);
  if(IS("show weather","weather","what is the weather","what is the temperature","what is the temperature outside","show temperature","show greenhouse temperature","what is the greenhouse temperature","jaka jest pogoda","pokaz pogode","jaka jest temperatura","temperatura w szklarni","pokaz temperature","show the weather","show me weather","show me the weather","what s the weather","what s the weather like","weather forecast","show forecast","show weather forecast","pokaz mi pogode","wyswietl pogode","pokaz prognoze pogody","jaka pogoda","pogoda")){c.kind=CMD_WEATHER;return c;}
  if(arg(&c,s,"show me the weather in",CMD_WEATHER)||arg(&c,s,"show me weather in",CMD_WEATHER)||arg(&c,s,"show weather for",CMD_WEATHER)||arg(&c,s,"pokaz mi pogode w",CMD_WEATHER)||arg(&c,s,"jaka jest pogoda w",CMD_WEATHER)||arg(&c,s,"show weather in",CMD_WEATHER)||arg(&c,s,"weather in",CMD_WEATHER)||arg(&c,s,"weather for",CMD_WEATHER)||arg(&c,s,"what is the weather in",CMD_WEATHER)||arg(&c,s,"what s the weather in",CMD_WEATHER)||arg(&c,s,"pokaz pogode w",CMD_WEATHER)||arg(&c,s,"pogoda w",CMD_WEATHER)||arg(&c,s,"pogoda dla",CMD_WEATHER))return c;
  if(IS("change weather location","choose weather location","weather somewhere else","zmien lokalizacje pogody","inna miejscowosc","pogoda gdzie indziej")){c.kind=CMD_WEATHER_CHOOSE;return c;}
- if(IS("show dashboard","show server dashboard","server status","show ai server","show localai status","show container metrics","how is the ai server","is localai online","pokaz dashboard","pokaz serwer","pokaz stan serwera","pokaz serwer ai","pokaz status localai","pokaz kontener ai")){c.kind=CMD_DASHBOARD;return c;}
+ if(IS("show dashboard","show me the dashboard","show me the ai server status","show ai server status","show me server status","show server dashboard","server status","show ai server","show localai status","show container metrics","how is the ai server","is localai online","pokaz dashboard","pokaz serwer","pokaz stan serwera","pokaz serwer ai","pokaz status localai","pokaz kontener ai")){c.kind=CMD_DASHBOARD;return c;}
  if(IS("micro sd status","sd card status","show sd card status","show storage","show storage status","how much space is on the sd card","how much free space is on the sd card","stan karty sd","pokaz karte sd","pokaz miejsce na karcie","ile miejsca jest na karcie","ile wolnego miejsca jest na karcie")){c.kind=CMD_SD_STATUS;return c;}
  if((word(s,"sd")||word(s,"card")||word(s,"karta")||word(s,"karcie"))&&(word(s,"space")||word(s,"storage")||word(s,"miejsce")||word(s,"status")||word(s,"stan"))){c.kind=CMD_SD_STATUS;return c;}
  if(IS("show pictures","show photos","list pictures","list photos","show pictures on sd","show photos on sd","show pictures from micro sd","show photos from micro sd","browse pictures","browse photos","browse sd photos","pokaz zdjecia","lista zdjec","pokaz zdjecia na karcie","pokaz zdjecia z karty micro sd","pokaz zdjecia z karty microsd","przegladaj zdjecia","przegladaj zdjecia z karty")){c.kind=CMD_SD_PICTURES;return c;}
@@ -124,7 +152,7 @@ command_t parse_command(const char*text){char s[384];normalize(text,s,sizeof s);
  if(IS("turn off camera","turn off the camera","close camera","close the camera","stop camera","stop camera preview","wylacz kamere","zamknij kamere","zatrzymaj kamere","wylacz podglad kamery")){c.kind=CMD_CAMERA_STOP;return c;}
  if(IS("take a photo","take photo","take a picture","take my picture","capture photo","capture a photo","zrob zdjecie","zrob mi zdjecie","zrob mi fotke","zrob fotografie")){c.kind=CMD_CAPTURE_PHOTO;return c;}
  if(IS("what do you see","what can you see","look at this","analyze the image","describe the image","what is this object","co widzisz","co mozesz zobaczyc","opisz obraz","co to za przedmiot","spojrz na to")){c.kind=CMD_VISION;return c;}
- if(arg(&c,s,"show picture",CMD_PICTURE)||arg(&c,s,"show photo",CMD_PICTURE)||arg(&c,s,"show image",CMD_PICTURE)||arg(&c,s,"pokaz zdjecie",CMD_PICTURE)||arg(&c,s,"pokaz obraz",CMD_PICTURE))return c;
+ if(picture_request(&c,s))return c;
  if(IS("pause","pause music","stop music","stop playback","zatrzymaj muzyke","pauza")){c.kind=CMD_PAUSE;return c;}
  if(IS("resume music","resume playback","continue music","wznow muzyke")){c.kind=CMD_RESUME;return c;}
  if(IS("next song","next track","nastepna piosenka","nastepny utwor")){c.kind=CMD_NEXT;return c;}

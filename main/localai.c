@@ -48,7 +48,7 @@ static uint8_t *request(const settings_t *s, const char *path, const char *type,
     snprintf(url, sizeof url, "http://%s:%s%s", s->host, s->port, path);
     esp_http_client_config_t cfg = {
         .url = url,
-        .timeout_ms = wake_request ? 8000 : (!strcmp(path,"/v1/audio/speech")||!strcmp(path,"/tts")) ? 25000 : 45000,
+        .timeout_ms = (!body && (!strcmp(path,"/api/resources") || !strcmp(path,"/system") || !strcmp(path,"/version"))) ? 3500 : wake_request ? 8000 : (!strcmp(path,"/v1/audio/speech")||!strcmp(path,"/tts")) ? 25000 : 45000,
         .disable_auto_redirect = true,
         .buffer_size = 4096,
         .buffer_size_tx = 4096,
@@ -115,6 +115,27 @@ done:
     esp_http_client_cleanup(c);
     if (!ok) { free(r); r = NULL; *out = 0; }
     return r;
+}
+
+static cJSON *dashboard_json(const settings_t *s,const char *path)
+{
+    size_t n;int status;
+    uint8_t *r=request(s,path,NULL,NULL,0,JSON_LIMIT,&n,&status);
+    if(!r)return NULL;
+    cJSON *j=cJSON_ParseWithLength((char*)r,n);free(r);return j;
+}
+bool ai_dashboard(const settings_t *s,char *out,size_t cap)
+{
+    cJSON *resources=dashboard_json(s,"/api/resources");
+    cJSON *system=dashboard_json(s,"/system");
+    cJSON *version=dashboard_json(s,"/version");
+    card_t cards[6]={0};char title[80];
+    unsigned n=dashboard_parse(resources,system,version,s->chat,cards,title,sizeof title);
+    cJSON_Delete(resources);cJSON_Delete(system);cJSON_Delete(version);
+    if(!n){snprintf(out,cap,"LocalAI resource API unavailable. Check /api/resources and /system permissions.");return false;}
+    visual_cards(title,cards,n);
+    snprintf(out,cap,"LocalAI dashboard ready. %u live API values displayed.",n);
+    return true;
 }
 
 static bool has_model(const cJSON *list, const char *id)

@@ -34,7 +34,7 @@ docker compose up --build -d
 
 ## 2. Dashboard without a JSON file
 
-Version 0.4.7 no longer requires `dashboard.json` for a basic dashboard. When no valid file is mounted, companion automatically reports up to six cards:
+The panel now reads LocalAI resource information directly by default, without Companion. This section describes the optional companion dashboard fallback. Since version 0.4.7, the companion no longer requires `dashboard.json` for a basic dashboard. When no valid file is mounted, companion automatically reports up to six cards:
 
 - LocalAI online or offline;
 - `/v1/models` response latency;

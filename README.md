@@ -6,7 +6,7 @@ A private, voice-first desktop assistant for the **Elecrow ESP32 P4-Advance HMI 
 
 ![Illustrative preview of the Hector interface](web/assets/panel-preview.svg)
 
-> **Hardware warning:** version 0.4.7 targets PCB V1.1 and pre-3.0 ESP32-P4 silicon only. Do not install it on the newer V2.0 board. Read [hardware and USB installation notes](docs/HARDWARE.md) before the first flash.
+> **Hardware warning:** version 0.4.8 targets PCB V1.1 and pre-3.0 ESP32-P4 silicon only. Do not install it on the newer V2.0 board. Read [hardware and USB installation notes](docs/HARDWARE.md) before the first flash.
 
 ## Highlights
 
@@ -18,10 +18,10 @@ A private, voice-first desktop assistant for the **Elecrow ESP32 P4-Advance HMI 
 - **Camera vision and local preview:** ask “What do you see?” to send one captured frame to the local vision model, or open a persistent local camera preview that refreshes several times per second and stops automatically after one minute.
 - **Device control:** voice commands can change speaker volume, display brightness, camera brightness, contrast, saturation, mirror and vertical flip.
 - **Hardware diagnostics:** Settings includes Speaker tones, Mic + playback, Camera preview and Hector voice tests, plus microSD status, camera-photo saving and picture browsing.
-- **Music:** choose QNAP/network music or microSD, play MP3 and PCM16 WAV files from nested `/music` folders, browse songs and QNAP M3U/M3U8 playlists, select several NAS folders as a Quick Mix, shuffle playback, and use large playback controls with volume buttons.
+- **Music:** choose QNAP/network music or microSD, play MP3 and PCM16 WAV files from nested `/music` folders, browse songs and QNAP M3U/M3U8 playlists, select several NAS folders as a Quick Mix, shuffle playback, seek backward or forward by 15 seconds, and open the music-only Sound menu for bass, midrange and treble controls.
 - **Weather without credentials:** current weather and a 24-hour forecast use Open-Meteo without API keys, logins or tokens. An optional local station can be read anonymously from `/api/status`.
 - **Setup access point:** when Wi-Fi is missing or fails, Hector can start `Hector-Setup-XXXX` for configuration from a phone or laptop.
-- **Modern local UI:** RGB888 output, animated assistant orb, animated weather artwork, music visualizer, automatic LocalAI/companion dashboard cards and an integrated display test.
+- **Modern local UI:** RGB888 output, animated assistant orb, animated weather artwork, music visualizer, direct LocalAI resource dashboard cards (no companion needed) and an integrated display test.
 
 ## Hardware tests
 
@@ -72,8 +72,10 @@ Example commands:
 | Shuffle on | Randomize the current or next queue |
 | Show microSD status | Display card presence, capacity, free space and media counts |
 | Save a photo | Capture one camera JPEG into `/photos` |
-| Show pictures | List tappable JPEG file names from `/pictures` and `/photos` |
+| Show pictures / Show me photos from my SD card | Open the paged JPEG gallery from `/pictures` and `/photos` |
+| Show picture number 2 | Open the numbered item on the current gallery page |
 | Show picture sunset | Display the uniquely matching JPEG from microSD, or fall back to the companion |
+| Show dashboard / Show me the AI server status | Read metrics directly from the configured LocalAI server |
 | Show weather | Display weather for the configured location |
 | Show weather in London | Request weather for another location without changing saved settings |
 | Show clock / what time is it? | Display and announce synchronized local time |
@@ -81,14 +83,17 @@ Example commands:
 
 ## Companion, dashboard, QNAP and music
 
-The optional [Hector companion](docs/COMPANION.md) now provides an automatic dashboard even when `config/dashboard.json` does not exist. It checks LocalAI `/v1/models` and reports LocalAI availability, response latency, model information and companion process metrics. Rebuild the companion after updating the repository:
+### LocalAI dashboard (no additional container)
 
-```bash
-cd backend/companion
-docker compose up --build -d
-```
+Select **Dashboard**, or say `Show me the AI server status`. Hector uses the already configured LocalAI host, port and API token to read `/api/resources`, `/system` and `/version`. No additional installation, container, exporter or dashboard JSON file is necessary. Tap Dashboard again to refresh. The six cards prioritize CPU, server RAM, GPU/offload information, configured chat model, live token throughput and server disk free space. Available cards depend on the response; missing values are not invented. The title includes the LocalAI version and number of loaded models when provided.
 
-A host-side exporter remains optional for exact Docker container, GPU and host metrics. Network playback also uses companion. Configure these values on the panel or through Setup AP:
+The metrics reflect the environment visible to LocalAI. Under Docker Desktop, CPU, RAM and disk figures may describe the Linux VM/container environment rather than the Windows host. GPU is shown only when detected by the API; `CPU only` indicates the configured loaded chat model reports zero GPU layers. Live throughput is a sample from the API, not a benchmark. A token with sufficient permissions is required if those endpoints are protected.
+
+### Optional companion and QNAP
+
+The optional [Hector companion](docs/COMPANION.md) remains available for network music, NAS folders, network images, clock and custom dashboard fallback. It is not needed for direct LocalAI monitoring or microSD media. A host-side exporter is optional for exact Docker/host metrics if using the companion dashboard.
+
+Configure these values on the panel or through Setup AP:
 
 - companion private IPv4 and access token;
 - QNAP private IPv4;
@@ -117,7 +122,9 @@ On first successful mount Hector creates:
 
 Direct playback supports MP3 and PCM16 WAV. WAV may be mono or stereo at 8 to 48 kHz; the firmware converts it to the panel's 16 kHz mono output path. Up to 32 matching tracks are shown at once. Folder names are included in search, so a command such as `Play SD jazz` can select files placed in `/music/Jazz`. The main Play button starts the default source when no queue exists. An explicit SD request never falls back to the network.
 
-Settings shows whether the card is mounted, total and free space, and the number of music and JPEG files. Use **Refresh card** to rescan a mounted card. Hector also periodically rescans while idle. The photo review dialog allows saving a timestamped capture to `/photos` or retaking it. **Browse pictures** lists up to six file names from `/pictures` and `/photos`; tap an entry or say `Show picture NAME` to display a unique match. The gallery first uses the ESP32-P4 hardware JPEG decoder and then a scaled software fallback. Baseline JPEG is preferred; progressive JPEG remains unsupported. Large images are decoded at 1/2, 1/4 or 1/8 scale when necessary, and the gallery lists tappable file names rather than generating thumbnail grids. Music Library highlights the current track; playback controls remain in the bottom dock.
+Settings shows whether the card is mounted, total and free space, and the number of music and JPEG files. Use **Refresh card** to rescan a mounted card. Hector also periodically rescans while idle. The photo review dialog allows saving a timestamped capture to `/photos` or retaking it. The **Photos** button in the music dock or **Browse pictures** in Settings opens a numbered gallery, six files per page, with previous/next arrows. Tap an entry or say `Show picture NAME` or `Show picture number 2`. The pinned Espressif libjpeg-turbo component decodes baseline, progressive, grayscale and CMYK JPEGs into a scaled RGB565 preview, with a 12 MiB file limit, 40 megapixel header limit and a 12 MiB progressive coefficient budget. Extremely large progressive files should be resized or saved as baseline JPEG. The gallery is a file list, not a thumbnail grid. Music Library highlights the current track.
+
+Use **-15s** and **+15s** in the bottom dock to seek in the selected track. During playback the player resumes automatically at the new position; paused music stays paused. Direct WAV seeking uses its data offset, MP3 seeking decodes and skips frames from the beginning (long files may take longer), and network seeking uses the companion PCM start offset. Select **Sound** for live bass, mid and treble shaping (-6 to +6 dB), with Flat, Warm and Clear presets. Save stores the music profile in a separate NVS key, and Cancel restores the previous values. The settings do not change voice, microphone or speaker-tone diagnostics. Sound output still uses the panel's existing 16 kHz mono playback path.
 
 Network formats such as FLAC, AAC, M4A, OGG, OPUS and WMA remain available through the companion and FFmpeg. Named M3U/M3U8 playlists are currently read from the network/QNAP library, not from the microSD `/playlists` folder.
 
@@ -177,7 +184,7 @@ Use the exact IDs returned by your own `/v1/models`. Pocket TTS is intended for 
        / vision             |                  Open-Meteo
                             +-- QNAP SMB music
                             +-- M3U/M3U8 playlists
-                            +-- pictures / dashboard / time
+                            +-- network pictures / optional dashboard / time
 
        microSD MP3/WAV and JPEG gallery work without LocalAI or the companion
 ```

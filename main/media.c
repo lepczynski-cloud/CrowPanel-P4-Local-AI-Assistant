@@ -1,5 +1,7 @@
 #include "app.h"
 #include "commands.h"
+#include "music_eq.h"
+#include <limits.h>
 
 #include <dirent.h>
 #include <stdatomic.h>
@@ -29,6 +31,7 @@ static atomic_bool active, stop;
 static bool paused, sd_ready, shuffle_enabled, mp3_ready, mp3_registration_attempted;
 static char title[96], error[120];
 static settings_t player_cfg;
+static music_eq_state_t eq_state;
 
 static void take(void) { if (lock) xSemaphoreTake(lock, portMAX_DELAY); }
 static void give(void) { if (lock) xSemaphoreGive(lock); }
@@ -285,9 +288,15 @@ static void progress(const int16_t *samples, size_t n, unsigned frames)
 static bool send_pcm(const int16_t *samples, size_t n, unsigned *frames)
 {
     if (atomic_load(&stop)) return false;
-    if (!board_stream_write(samples, n)) return false;
-    *frames += (unsigned)n;
-    progress(samples, n, *frames);
+    int16_t shaped[256];
+    while(n){
+        if(atomic_load(&stop))return false;
+        size_t chunk=n>256?256:n;int bass,mid,treble;music_eq_get(&bass,&mid,&treble);
+        music_eq_apply(&eq_state,samples,shaped,chunk,bass,mid,treble);
+        if(!board_stream_write(shaped,chunk))return false;
+        *frames+=(unsigned)chunk;progress(shaped,chunk,*frames);
+        samples+=chunk;n-=chunk;
+    }
     return true;
 }
 
@@ -326,7 +335,7 @@ static bool network_play(const track_t *track, unsigned start, unsigned *frames)
         const int read = esp_http_client_read(client, (char *)data + used, sizeof(data) - used);
         if (read < 0) break;
         if (read == 0) {
-            ok = used == 0 && *frames > start * RATE && esp_http_client_is_complete_data_received(client);
+            ok = used == 0 && (*frames > start * RATE || start > 0) && esp_http_client_is_complete_data_received(client);
             break;
         }
         used += (size_t)read;
@@ -373,7 +382,7 @@ static bool wav_play(const track_t *track, unsigned start, unsigned *frames)
     }
     if ((channels != 1 && channels != 2) || rate < 8000 || rate > 48000 || !bytes || bytes % (2U * channels)) goto done;
     const uint64_t skip = (uint64_t)start * rate * channels * 2U;
-    if (skip >= bytes) goto done;
+    if (skip >= bytes) { *frames=(unsigned)(((uint64_t)bytes*RATE)/(rate*channels*2U)); ok=true; goto done; }
     if (fseek(file, data_offset + (long)skip, SEEK_SET) != 0 || atomic_load(&stop) || !board_stream_begin()) goto done;
     opened = true;
     uint32_t left = bytes - (uint32_t)skip;
@@ -501,6 +510,7 @@ static bool mp3_play(const track_t *track, unsigned start, unsigned *frames)
         }
     }
     if (resampler.output_count && !atomic_load(&stop)) ok = send_pcm(resampler.output, resampler.output_count, frames) && ok;
+    if(ok&&resampler.generated_output<resampler.skip_output)*frames=(unsigned)resampler.generated_output;
 done:
     if (opened) board_stream_end();
     if (decoder) esp_audio_simple_dec_close(decoder);
@@ -542,6 +552,7 @@ static void playback(void *unused)
         revision++;
         give();
         unsigned frames = start * RATE;
+        memset(&eq_state,0,sizeof eq_state);
         const bool ok = source == LIB_SD ? sd_play(&track, start, &frames) : network_play(&track, start, &frames);
         take();
         position = frames / RATE;
@@ -602,6 +613,19 @@ bool media_resume(const settings_t *settings)
         return false;
     }
     return true;
+}
+
+bool media_seek(const settings_t *settings,int seconds)
+{
+    const bool playing=media_active();
+    if(!media_pause())return false;
+    take();
+    if(!qcount||qindex>=qcount){give();return false;}
+    int64_t target=(int64_t)position+seconds;
+    if(target<0)target=0;
+    if(target>UINT_MAX/RATE)target=UINT_MAX/RATE;
+    position=(unsigned)target;paused=true;revision++;give();
+    return !playing||media_resume(settings);
 }
 
 bool media_step(const settings_t *settings, int direction)

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.8
+
+- Read LocalAI resources, loaded models and version directly using the configured server address. The companion is optional for the dashboard; no additional service is required. Handle missing GPU and partial API data without fabricating metrics.
+- Add 15-second backward/forward seek to the persistent dock, preserving playback/paused state, and a live three-band music equalizer with three presets and separate persistent profile.
+- Recognize more natural English and Polish photo requests, strip SD source qualifiers, support numbered selections, add a direct Photos button and paginate the gallery. Preserve visual results during the resume-music confirmation.
+- Replace the old gallery JPEG decode paths with the pinned Espressif libjpeg-turbo component for scaled baseline, progressive, grayscale and CMYK decoding. Reject corrupted and oversized images with bounded memory and clear errors. Retain the hardware encoder and live camera path.
+
 ## 0.4.7
 
 - Add an automatic companion dashboard that reports LocalAI reachability, model count, API latency and companion container metrics when no `dashboard.json` is present. Extend the optional host exporter with LocalAI, Docker container and NVIDIA GPU cards.

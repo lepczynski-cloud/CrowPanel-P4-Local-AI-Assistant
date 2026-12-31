@@ -5,6 +5,7 @@
 #include "esp_err.h"
 #include "lvgl.h"
 #include "weather_data.h"
+#include "dashboard_data.h"
 #define APP_NAME "Hector | Local Desk AI Pro"
 #define ASK_MAX 384
 #define ANSWER_MAX 4096
@@ -37,7 +38,7 @@ typedef enum { JOB_CHAT, JOB_VOICE, JOB_VISION, JOB_HEALTH, JOB_CONNECT,
  JOB_WEATHER, JOB_DASHBOARD, JOB_CLOCK, JOB_YES, JOB_NO, JOB_SD, JOB_CLEAR,
  JOB_SETUP_AP, JOB_TEST_SPEAKER, JOB_TEST_MIC, JOB_TEST_CAMERA, JOB_TEST_VOICE,
  JOB_SHUFFLE, JOB_NAS_DISCOVER, JOB_SD_STATUS, JOB_SD_PICTURES, JOB_SAVE_PHOTO,
- JOB_SD_PICTURE_SELECT, JOB_CAPTURE_PHOTO, JOB_SD_REFRESH, JOB_CAMERA_STOP } job_kind_t;
+ JOB_SD_PICTURE_SELECT, JOB_CAPTURE_PHOTO, JOB_SD_REFRESH, JOB_CAMERA_STOP, JOB_SEEK_BACK, JOB_SEEK_FORWARD, JOB_SD_PICTURE_PAGE } job_kind_t;
 typedef struct {job_kind_t kind; char prompt[ASK_MAX]; settings_t cfg;} job_t;
 extern settings_t settings;
 void settings_load(void);
@@ -60,6 +61,7 @@ void state_read(char *state, char *text, bool *busy);
 void wake_suspend(bool suspend);
 bool confirmation_pending(void);
 bool photo_confirmation_pending(void);
+bool resume_confirmation_pending(void);
 bool ui_boot_splash(const char *message);
 void ui_boot_status(const char *message);
 bool ui_init(void);
@@ -93,6 +95,7 @@ bool board_stream_begin(void);
 bool board_stream_write(const int16_t *mono, size_t frames);
 void board_stream_end(void);
 uint8_t *board_snapshot(size_t *size);
+bool ai_dashboard(const settings_t *s, char *out, size_t cap);
 bool ai_health(const settings_t *s, char *out, size_t cap);
 bool ai_chat(const settings_t *s, const char *question, const uint8_t *jpg, size_t jpg_len, char *out, size_t cap);
 bool ai_transcribe(const settings_t *s, const uint8_t *wav, size_t len, char *out, size_t cap);
@@ -102,13 +105,13 @@ const char *ai_last_error(void);
 void ai_clear_history(void);
 
 typedef enum { VIEW_CHAT, VIEW_CARDS, VIEW_PICTURE, VIEW_CLOCK, VIEW_WEATHER, VIEW_GALLERY } view_kind_t;
-typedef struct { char label[48], value[64]; int percent; } card_t;
+typedef dashboard_card_t card_t;
 typedef struct { unsigned revision; view_kind_t kind; char title[80]; unsigned count; card_t cards[6]; weather_t weather; } visual_t;
 void visual_init(void);
 void visual_clear(void);
 void visual_cards(const char *title, const card_t *cards, unsigned count);
 void visual_clock(void);
-void visual_gallery(const card_t *cards, unsigned count);
+void visual_gallery(const char *title, const card_t *cards, unsigned count);
 void visual_weather(const weather_t *weather);
 bool visual_weather_active(void);
 void visual_picture(const char *title, const uint8_t *bytes);
@@ -146,6 +149,11 @@ bool media_pause(void);
 bool media_resume(const settings_t *s);
 bool media_start(const settings_t *s, library_kind_t preferred, const char *query, bool fallback, char *out, size_t cap);
 bool media_play_default(const settings_t *s, char *out, size_t cap);
+bool media_seek(const settings_t *s, int seconds);
+void music_eq_get(int *bass,int *mid,int *treble);
+void music_eq_set(int bass,int mid,int treble);
+bool music_eq_save(void);
+void music_eq_load(void);
 bool media_step(const settings_t *s, int direction);
 bool media_load(const settings_t *s, library_kind_t kind, const char *query, unsigned offset);
 bool media_select(const settings_t *s, unsigned index);
@@ -169,5 +177,6 @@ bool storage_save_camera_photo(char *out, size_t cap);
 bool storage_save_jpeg(const uint8_t *jpeg, size_t jpeg_size, char *out, size_t cap);
 bool storage_preview_jpeg(const uint8_t *jpeg, size_t jpeg_size, const char *title, char *out, size_t cap);
 bool storage_select_picture(unsigned index, char *out, size_t cap);
+bool storage_picture_page(int direction, char *out, size_t cap);
 bool storage_list_pictures(const char *query, char *out, size_t cap);
 bool storage_show_picture(const char *query, char *out, size_t cap);
