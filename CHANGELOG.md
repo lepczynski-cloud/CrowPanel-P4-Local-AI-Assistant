@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.7
+
+- Add an automatic companion dashboard that reports LocalAI reachability, model count, API latency and companion container metrics when no `dashboard.json` is present. Extend the optional host exporter with LocalAI, Docker container and NVIDIA GPU cards.
+- Replace the one-frame camera preview with a persistent bounded V4L2 stream using two USERPTR buffers. Refresh the local preview several times per second and stop it explicitly or after one minute.
+- Make Talk, Yes, No and Clear interrupt TTS playback and queue the new interaction while the assistant is speaking.
+- Make **Apply & test voice** save the edited TTS model, voice ID, language, volume and pitch/warmth, then immediately play the Hector voice preview.
+- Improve microSD JPEG compatibility by combining the ESP32-P4 hardware decoder with the Espressif `esp_jpeg` scaled software fallback and keep gallery entries tappable.
+- Preserve the validated V1.1 RGB888 display, ESP-Hosted, touch, audio, SC2336 wiring, partitions and update mechanism.
+
 ## 0.4.6
 
 - Start music directly from the dock and natural voice requests, including explicit microSD and QNAP sources; resume existing queues and fall back only for default-source requests.

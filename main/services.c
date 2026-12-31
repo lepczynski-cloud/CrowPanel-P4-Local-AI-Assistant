@@ -91,7 +91,29 @@ bool companion_picture(const settings_t*s,const char*q,char*out,size_t cap){char
  return ok;
 }
 static void card(card_t*c,const char*l,const char*v,int percent){snprintf(c->label,sizeof c->label,"%s",l);snprintf(c->value,sizeof c->value,"%s",v);c->percent=percent;}
-bool companion_dashboard(const settings_t*s,char*out,size_t cap){cJSON*j=companion_json(s,"/v1/dashboard"),*a=cJSON_GetObjectItemCaseSensitive(j,"cards"),*it;card_t cards[6];unsigned n=0;cJSON_ArrayForEach(it,a){const char*l=cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(it,"label")),*v=cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(it,"value"));cJSON*p=cJSON_GetObjectItemCaseSensitive(it,"percent");if(l&&v&&n<6){card(&cards[n++],l,v,cJSON_IsNumber(p)&&p->valueint>=0&&p->valueint<=100?p->valueint:-1);}}cJSON*stamp=cJSON_GetObjectItemCaseSensitive(j,"updated_at");bool old=cJSON_IsNumber(stamp)&&time(NULL)>1700000000&&time(NULL)-(time_t)stamp->valuedouble>60;cJSON_Delete(j);if(!n){snprintf(out,cap,"No dashboard data. Configure the companion's dashboard JSON.");return false;}visual_cards(old?"Local server dashboard | stale":"Local server dashboard",cards,n);snprintf(out,cap,old?"Dashboard has %u values, but the data is older than one minute.":"Dashboard ready. %u values displayed.",n);return true;}
+bool companion_dashboard(const settings_t*s,char*out,size_t cap)
+{
+ cJSON*j=companion_json(s,"/v1/dashboard");
+ if(!j){snprintf(out,cap,"Companion dashboard is unavailable. Rebuild and restart the companion, then check its address and token.");return false;}
+ cJSON*a=cJSON_GetObjectItemCaseSensitive(j,"cards"),*it,*source=cJSON_GetObjectItemCaseSensitive(j,"source");
+ card_t cards[6];unsigned n=0;
+ cJSON_ArrayForEach(it,a){
+  const char*l=cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(it,"label")),*v=cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(it,"value"));
+  cJSON*p=cJSON_GetObjectItemCaseSensitive(it,"percent");
+  if(l&&v&&n<6)card(&cards[n++],l,v,cJSON_IsNumber(p)&&p->valueint>=0&&p->valueint<=100?p->valueint:-1);
+ }
+ cJSON*stamp=cJSON_GetObjectItemCaseSensitive(j,"updated_at");
+ bool old=cJSON_IsNumber(stamp)&&time(NULL)>1700000000&&time(NULL)-(time_t)stamp->valuedouble>60;
+ const char *source_name=cJSON_GetStringValue(source);
+ const bool automatic=source_name&&!strcmp(source_name,"automatic");
+ cJSON_Delete(j);
+ if(!n){snprintf(out,cap,"Companion is reachable but returned no dashboard cards. Rebuild companion 0.4.7 or provide config/dashboard.json.");return false;}
+ const char *title=automatic?"LocalAI and companion":"Local server dashboard";
+ char stale_title[96];snprintf(stale_title,sizeof stale_title,"%s | stale",title);
+ visual_cards(old?stale_title:title,cards,n);
+ snprintf(out,cap,old?"Dashboard has %u values, but the data is older than one minute.":"Dashboard ready. %u values displayed.",n);
+ return true;
+}
 
 // Called by the assistant worker only. Never send local station credentials to the public provider.
 #define WEATHER_REFRESH_US (15LL*60*1000000)

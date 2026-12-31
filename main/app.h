@@ -37,7 +37,7 @@ typedef enum { JOB_CHAT, JOB_VOICE, JOB_VISION, JOB_HEALTH, JOB_CONNECT,
  JOB_WEATHER, JOB_DASHBOARD, JOB_CLOCK, JOB_YES, JOB_NO, JOB_SD, JOB_CLEAR,
  JOB_SETUP_AP, JOB_TEST_SPEAKER, JOB_TEST_MIC, JOB_TEST_CAMERA, JOB_TEST_VOICE,
  JOB_SHUFFLE, JOB_NAS_DISCOVER, JOB_SD_STATUS, JOB_SD_PICTURES, JOB_SAVE_PHOTO,
- JOB_SD_PICTURE_SELECT, JOB_CAPTURE_PHOTO, JOB_SD_REFRESH } job_kind_t;
+ JOB_SD_PICTURE_SELECT, JOB_CAPTURE_PHOTO, JOB_SD_REFRESH, JOB_CAMERA_STOP } job_kind_t;
 typedef struct {job_kind_t kind; char prompt[ASK_MAX]; settings_t cfg;} job_t;
 extern settings_t settings;
 void settings_load(void);
@@ -74,11 +74,20 @@ bool board_speaker_test(char *out, size_t cap);
 bool board_microphone_test(char *out, size_t cap, bool playback);
 void board_camera_configure(int brightness, int contrast, int saturation, bool hflip, bool vflip);
 bool board_camera_test(uint8_t *rgb565, size_t bytes, char *out, size_t cap);
+bool board_camera_stream_start(char *out, size_t cap);
+bool board_camera_stream_frame(uint8_t *rgb565, size_t bytes);
+void board_camera_stream_stop(void);
+bool board_camera_stream_active(void);
 uint8_t *board_record(size_t *size);
 uint8_t *board_record_utterance(size_t *size, bool *no_speech);
 uint8_t *board_record_seconds(size_t *size, unsigned seconds, unsigned *peak);
 bool board_play(const uint8_t *wav, size_t size);
 bool board_play_voice(const uint8_t *wav, size_t size);
+void board_voice_begin(void);
+void board_voice_stop(void);
+void board_voice_end(void);
+bool board_voice_active(void);
+bool board_voice_cancelled(void);
 const char *board_camera_last_error(void);
 bool board_stream_begin(void);
 bool board_stream_write(const int16_t *mono, size_t frames);

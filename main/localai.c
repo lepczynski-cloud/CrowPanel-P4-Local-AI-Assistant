@@ -417,18 +417,25 @@ static bool speak_chunk(const settings_t *s, const char *text)
 bool ai_speak(const settings_t *s, const char *text)
 {
     if (!text || !*text) return true;
+    board_voice_begin();
+    bool ok=true;
     size_t length = strlen(text), offset = 0;
     while (offset < length) {
+        if(board_voice_cancelled())break;
         size_t end = speech_end(text, offset, TTS_CHUNK);
-        if (end <= offset) { set_error("Cannot split speech text safely."); return false; }
+        if (end <= offset) { set_error("Cannot split speech text safely."); ok=false; break; }
         char chunk[TTS_CHUNK + 8]; size_t n = end - offset;
         memcpy(chunk, text + offset, n); chunk[n] = 0; trim(chunk);
-        if (chunk[0] && !speak_chunk(s, chunk)) return false;
+        if (chunk[0] && !speak_chunk(s, chunk)) { ok=false; break; }
+        if(board_voice_cancelled())break;
         offset = end;
         while (offset < length && isspace((unsigned char)text[offset])) offset++;
     }
-    last_error[0] = 0;
-    return true;
+    const bool interrupted=board_voice_cancelled();
+    board_voice_end();
+    if(interrupted){last_error[0]=0;return true;}
+    if(ok)last_error[0]=0;
+    return ok;
 }
 
 bool ai_transcribe_wake(const settings_t *s, const uint8_t *w, size_t n, char *out, size_t cap)

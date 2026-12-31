@@ -13,6 +13,10 @@ Project code and site structure build on Wojciech Lepczyński's existing MIT-lic
 - https://python-pillow.github.io/
 - https://github.com/jborean93/smbprotocol
 
+## Espressif JPEG fallback decoder
+
+- [esp_jpeg](https://components.espressif.com/components/espressif/esp_jpeg), Apache License 2.0, provides scaled software decoding when an on-card JPEG is too large or unsuitable for the ESP32-P4 hardware decoder.
+
 ## Weather data
 
 Current conditions and forecast: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0 data attribution; public free API is for non-commercial use under its [terms](https://open-meteo.com/en/terms)). Location lookup uses Open-Meteo geocoding, based on GeoNames. Weather icons are drawn by the firmware and require no downloaded images.

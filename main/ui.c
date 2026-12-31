@@ -36,7 +36,7 @@ static bool ui_memory_available(const char *stage)
 }
 
 // A persistent music dock sits below the assistant and context cards.
-static lv_obj_t *screen,*home,*setup,*keyboard,*fields,*status,*result,*ring,*core,*context,*chatbox,*visualbox,*musicbox,*musiclist,*context_title,*clock_label,*timer_label,*wake_label,*music_title,*music_status,*music_toggle_label,*list_info,*yesbtn,*nobtn,*talkbtn,*visionbtn,*music_toggle,*connect_button,*volume_slider,*brightness_slider,*speak_switch,*lang_switch,*wake_switch,*form_info,*ap_status_label,*canvas,*bigclock,*bars[10];
+static lv_obj_t *screen,*home,*setup,*keyboard,*fields,*status,*result,*ring,*core,*context,*chatbox,*visualbox,*musicbox,*musiclist,*context_title,*clock_label,*timer_label,*wake_label,*music_title,*music_status,*music_toggle_label,*list_info,*yesbtn,*nobtn,*talkbtn,*visionbtn,*music_toggle,*connect_button,*volume_slider,*brightness_slider,*speak_switch,*lang_switch,*wake_switch,*form_info,*ap_status_label,*canvas,*diagnostic_canvas,*bigclock,*bars[10];
 static lv_obj_t *music_shuffle_label,*volume_value_label,*sd_status_label,*editing_field;
 static lv_obj_t *diagnostic,*diagnostic_text,*diagnostic_content,*diagnostic_save,*diagnostic_retake,*diagnostic_capture,*diagnostic_gallery,*diagnostic_back;
 static lv_obj_t *photo_save,*photo_retake,*clear_button,*picture_action;
@@ -147,16 +147,26 @@ static void display_context(void)
     bool review=photo_confirmation_pending()&&!music_open&&last_kind==VIEW_PICTURE;
     hidden(photo_save,!review);hidden(photo_retake,!review);hidden(clear_button,review);
     hidden(picture_action,music_open||review||(last_kind!=VIEW_PICTURE&&last_kind!=VIEW_GALLERY));
-    if(picture_action){update_label(lv_obj_get_child(picture_action,0),last_kind==VIEW_PICTURE&&!strcmp(latest_visual.title,"Camera preview")?"Take photo":"Gallery");}
+    if(picture_action){
+        const char *action=!strcmp(latest_visual.title,"Live camera")?"Stop camera":
+                           last_kind==VIEW_PICTURE&&!strcmp(latest_visual.title,"Camera preview")?"Take photo":"Gallery";
+        update_label(lv_obj_get_child(picture_action,0),action);
+    }
 
 }
 static void show_chat(void){music_open=false;display_context();}
 static void on_job(lv_event_t*e){
     job_kind_t j=(job_kind_t)(intptr_t)lv_event_get_user_data(e);
+    if(board_voice_active()&&(j==JOB_VOICE||j==JOB_YES||j==JOB_NO||j==JOB_CLEAR))board_voice_stop();
     if(!submit(j,NULL))return;
     if(!photo_confirmation_pending()&&(j==JOB_VOICE||j==JOB_VISION||j==JOB_WEATHER||j==JOB_CLOCK||j==JOB_DASHBOARD||j==JOB_YES||j==JOB_NO||j==JOB_CLEAR))show_chat();
 }
-static void on_picture_action(lv_event_t *e){(void)e;submit(last_kind==VIEW_PICTURE&&!strcmp(latest_visual.title,"Camera preview")?JOB_CAPTURE_PHOTO:JOB_SD_PICTURES,NULL);}
+static void on_picture_action(lv_event_t *e){
+    (void)e;
+    job_kind_t job=!strcmp(latest_visual.title,"Live camera")?JOB_CAMERA_STOP:
+                   last_kind==VIEW_PICTURE&&!strcmp(latest_visual.title,"Camera preview")?JOB_CAPTURE_PHOTO:JOB_SD_PICTURES;
+    submit(job,NULL);
+}
 static void on_music(lv_event_t*e){
     (void)e;music_open=!music_open;display_context();
     if(music_open){media_view_t m;media_read(&m);if(!m.count){settings_t cfg;settings_get(&cfg);submit(cfg.music_network_default?JOB_LIBRARY:JOB_SD,cfg.music_network_default?"tracks:0":NULL);}}
@@ -217,11 +227,17 @@ static void focus(lv_event_t*e){
 }
 static void key_event(lv_event_t*e){lv_event_code_t c=lv_event_get_code(e);if(c==LV_EVENT_READY||c==LV_EVENT_CANCEL)hide_keyboard();}
 static bool is_busy(void){char state[64];static char answer[ANSWER_MAX];bool b;state_read(state,answer,&b);return b;}
-static void show_home(lv_event_t*e){(void)e;hide_keyboard();setup_open=false;location_edit=false;display_test_open=false;diagnostic_open=false;diagnostic_visual=false;diagnostic_visual_ready=false;hidden(diagnostic,true);if(display_test)hidden(display_test,true);hidden(setup,true);hidden(home,false);wake_suspend(false);}
+static void show_home(lv_event_t*e){
+    (void)e;hide_keyboard();
+    if(board_camera_stream_active())submit(JOB_CAMERA_STOP,NULL);
+    setup_open=false;location_edit=false;display_test_open=false;diagnostic_open=false;diagnostic_visual=false;diagnostic_visual_ready=false;diagnostic_canvas=NULL;
+    hidden(diagnostic,true);if(display_test)hidden(display_test,true);hidden(setup,true);hidden(home,false);wake_suspend(false);
+}
 static void diagnostic_close(lv_event_t *e){
     (void)e;
     if(photo_confirmation_pending()&&!submit(JOB_CLEAR,NULL))return;
-    diagnostic_open=false;diagnostic_visual=false;diagnostic_visual_ready=false;hidden(diagnostic,true);
+    if(board_camera_stream_active()&&!submit(JOB_CAMERA_STOP,NULL))return;
+    diagnostic_open=false;diagnostic_visual=false;diagnostic_visual_ready=false;diagnostic_canvas=NULL;hidden(diagnostic,true);
 }
 static void diagnostic_action(lv_event_t *e){
     job_kind_t j=(job_kind_t)(intptr_t)lv_event_get_user_data(e);
@@ -237,25 +253,48 @@ static bool apply_voice_profile(void)
 {
     return voice_pitch_slider&&voice_warmth_slider&&voice_profile_save(lv_slider_get_value(voice_pitch_slider),lv_slider_get_value(voice_warmth_slider));
 }
+static bool apply_voice_configuration(void)
+{
+    if(!inputs[2]||!inputs[3]||!inputs[4]||!inputs[8]||!inputs[9])return false;
+    settings_t c;settings_get(&c);
+    const char *host=lv_textarea_get_text(inputs[2]);
+    const char *port=lv_textarea_get_text(inputs[3]);
+    const char *token=lv_textarea_get_text(inputs[4]);
+    const char *tts=lv_textarea_get_text(inputs[8]);
+    const char *voice=lv_textarea_get_text(inputs[9]);
+    if(!tts[0]||strlen(host)>=sizeof c.host||strlen(port)>=sizeof c.port||
+       strlen(token)>=sizeof c.token||strlen(tts)>=sizeof c.tts||strlen(voice)>=sizeof c.voice)return false;
+    memcpy(c.host,host,strlen(host)+1);memcpy(c.port,port,strlen(port)+1);
+    memcpy(c.token,token,strlen(token)+1);memcpy(c.tts,tts,strlen(tts)+1);memcpy(c.voice,voice,strlen(voice)+1);
+    c.polish=lv_obj_has_state(lang_switch,LV_STATE_CHECKED);
+    c.volume=lv_slider_get_value(volume_slider);
+    if(!settings_save(&c)||!apply_voice_profile())return false;
+    board_volume(c.volume);
+    return true;
+}
 static void jump_voice_sound(lv_event_t *e)
 {
     (void)e;hide_keyboard();if(voice_pitch_label)lv_obj_scroll_to_view(voice_pitch_label,LV_ANIM_ON);
 }
-static void apply_voice_sound(lv_event_t *e)
+static bool start_settings_job(job_kind_t job)
 {
-    (void)e;update_label(form_info,apply_voice_profile()?"Voice sound saved. Use Hector voice to listen.":"Could not save voice sound.");
-}
-static void settings_job(lv_event_t *e){
-    job_kind_t job=(job_kind_t)(intptr_t)lv_event_get_user_data(e);
     hide_keyboard();
-    if(job==JOB_TEST_VOICE&&!apply_voice_profile()){update_label(form_info,"Could not save voice sound.");return;}
-    if(!submit(job,NULL)){update_label(form_info,"Hector is busy. Please try the test again.");return;}
-    diagnostic_open=true;diagnostic_visual_ready=false;
+    if(job==JOB_TEST_VOICE&&!apply_voice_configuration()){update_label(form_info,"Check LocalAI host, port, TTS model, voice ID and voice controls.");return false;}
+    if(!submit(job,NULL)){update_label(form_info,"Hector is busy. Please try the test again.");return false;}
+    diagnostic_open=true;diagnostic_visual_ready=false;diagnostic_canvas=NULL;
     diagnostic_visual=job==JOB_TEST_CAMERA||job==JOB_CAPTURE_PHOTO||job==JOB_SD_PICTURES||job==JOB_SD_STATUS;
     lv_obj_clean(diagnostic_content);
     hidden(diagnostic_save,true);hidden(diagnostic_retake,true);hidden(diagnostic_capture,true);hidden(diagnostic_gallery,true);
     update_label(diagnostic_text,"Working...");hidden(diagnostic,false);lv_obj_move_foreground(diagnostic);
+    return true;
 }
+static void apply_voice_sound(lv_event_t *e)
+{
+    (void)e;
+    update_label(form_info,"Saving the selected voice and playing a preview now.");
+    start_settings_job(JOB_TEST_VOICE);
+}
+static void settings_job(lv_event_t *e){start_settings_job((job_kind_t)(intptr_t)lv_event_get_user_data(e));}
 static void switch_set(lv_obj_t*o,bool value){if(value)lv_obj_add_state(o,LV_STATE_CHECKED);else lv_obj_remove_state(o,LV_STATE_CHECKED);}
 static void show_settings(lv_event_t*e)
 {
@@ -547,8 +586,9 @@ static void gallery_rows(lv_obj_t *parent,const visual_t *v){
 }
 static void diagnostic_render(const visual_t *v){
     diagnostic_visual_ready=v->kind==VIEW_PICTURE||v->kind==VIEW_GALLERY||v->kind==VIEW_CARDS;
+    diagnostic_canvas=NULL;
     lv_obj_clean(diagnostic_content);
-    if(v->kind==VIEW_PICTURE&&image_rgb)picture_canvas(diagnostic_content);
+    if(v->kind==VIEW_PICTURE&&image_rgb)diagnostic_canvas=picture_canvas(diagnostic_content);
     else if(v->kind==VIEW_GALLERY)gallery_rows(diagnostic_content,v);
     else if(v->kind==VIEW_CARDS){for(unsigned i=0;i<v->count&&i<6;i++){
         label_limit(label(diagnostic_content,v->cards[i].label,6,i*44,&lv_font_montserrat_14,muted),180);
@@ -579,7 +619,11 @@ static void timer_cb(lv_timer_t*t)
         lv_obj_set_style_text_color(status,col(color),0);lv_obj_set_style_bg_color(ring,col(color),0);for(int i=0;i<3;i++)lv_obj_set_style_bg_color(orbit_dots[i],col(i==2?blue:color),0);
     }
     if(strcmp(answer,prev_answer)){lv_label_set_text(result,answer);strcpy(prev_answer,answer);lv_obj_scroll_to_y(lv_obj_get_parent(result),0,LV_ANIM_OFF);}
-    bool pending=confirmation_pending();hidden(yesbtn,!pending);hidden(nobtn,!pending);disabled(yesbtn,is_busy_now);disabled(nobtn,is_busy_now);disabled(talkbtn,is_busy_now);disabled(visionbtn,is_busy_now);disabled(connect_button,is_busy_now);
+    bool pending=confirmation_pending();
+    const bool speech_interruptible=board_voice_active();
+    hidden(yesbtn,!pending);hidden(nobtn,!pending);
+    disabled(yesbtn,is_busy_now&&!speech_interruptible);disabled(nobtn,is_busy_now&&!speech_interruptible);
+    disabled(talkbtn,is_busy_now&&!speech_interruptible);disabled(visionbtn,is_busy_now);disabled(connect_button,is_busy_now);
 
     static media_view_t media;static bool was_active=false;media_read(&media);
     if(media.revision!=previous_media){previous_media=media.revision;render_library(&media);}
@@ -599,7 +643,18 @@ static void timer_cb(lv_timer_t*t)
     settings_t cfg;settings_get(&cfg);char value[48];snprintf(value,sizeof value,"Vol %d%%",cfg.volume);update_label(volume_value_label,value);
     char wake[100];snprintf(wake,sizeof wake,"%s",media.active?"WAKE OFF DURING MUSIC":setup_open?"MIC DISABLED IN SETTINGS":is_busy_now?"WAKE SUSPENDED":cfg.wake_enabled?"WAKE MODE ENABLED":"PUSH TO TALK");update_label(wake_label,wake);
 
-    static visual_t visual;visual_read(&visual,image_buffer,previous_visual);if(visual.revision!=previous_visual){previous_visual=visual.revision;render_visual(&visual);}
+    static visual_t visual;
+    visual_read(&visual,image_buffer,previous_visual);
+    if(visual.revision!=previous_visual){
+        previous_visual=visual.revision;
+        const bool live_frame=visual.kind==VIEW_PICTURE&&!strcmp(visual.title,"Live camera")&&
+                              latest_visual.kind==VIEW_PICTURE&&!strcmp(latest_visual.title,"Live camera")&&canvas;
+        if(live_frame&&prepare_picture()){
+            latest_visual=visual;
+            lv_obj_invalidate(canvas);
+            if(diagnostic_open&&diagnostic_canvas)lv_obj_invalidate(diagnostic_canvas);
+        }else render_visual(&visual);
+    }
     if(pending&&!photo_confirmation_pending()){if(music_open){music_open=false;display_context();}if(last_kind!=VIEW_CHAT){last_kind=VIEW_CHAT;display_context();}}
     if(photo_confirmation_pending()&&latest_visual.kind==VIEW_PICTURE&&!music_open){last_kind=VIEW_PICTURE;display_context();}
     if(!pending&&photo_save&&!lv_obj_has_flag(photo_save,LV_OBJ_FLAG_HIDDEN))display_context();
@@ -608,7 +663,8 @@ static void timer_cb(lv_timer_t*t)
         update_label(diagnostic_text,!strcmp(state,"QUEUED")?"Working...":answer[0]?answer:state);
         bool review=diagnostic_visual&&photo_confirmation_pending();
         hidden(diagnostic_save,!review);hidden(diagnostic_retake,!review);
-        hidden(diagnostic_capture,!diagnostic_visual_ready||review||latest_visual.kind!=VIEW_PICTURE||strcmp(latest_visual.title,"Camera preview"));
+        hidden(diagnostic_capture,!diagnostic_visual_ready||review||latest_visual.kind!=VIEW_PICTURE||
+               (strcmp(latest_visual.title,"Camera preview")&&strcmp(latest_visual.title,"Live camera")));
         hidden(diagnostic_gallery,!diagnostic_visual_ready||review||(latest_visual.kind!=VIEW_PICTURE&&latest_visual.kind!=VIEW_GALLERY));
         disabled(diagnostic_save,is_busy_now);disabled(diagnostic_retake,is_busy_now);disabled(diagnostic_capture,is_busy_now);disabled(diagnostic_gallery,is_busy_now);disabled(diagnostic_back,is_busy_now&&review);
     }
@@ -793,7 +849,7 @@ static bool create_settings_ui(void)
     lv_obj_add_event_cb(voice_pitch_slider,voice_slider_changed,LV_EVENT_VALUE_CHANGED,NULL);
     lv_obj_add_event_cb(voice_warmth_slider,voice_slider_changed,LV_EVENT_VALUE_CHANGED,NULL);
     label(fields,"Lower pitch also slows speech. Warmth softens high frequencies. Music is unaffected.",8,1903,&lv_font_montserrat_14,muted);
-    button(fields,"Apply voice sound",8,1934,300,48,apply_voice_sound,NULL);
+    button(fields,"Apply & test voice",8,1934,300,48,apply_voice_sound,NULL);
     button(fields,"Hector voice",322,1934,300,48,settings_job,(void*)JOB_TEST_VOICE);
 
     button(setup,"Back",24,530,160,50,show_home,NULL);

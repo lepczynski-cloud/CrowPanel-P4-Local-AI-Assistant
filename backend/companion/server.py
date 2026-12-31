@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, urlsplit
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
 
 from PIL import Image, ImageOps
 
@@ -35,6 +37,12 @@ ROOTS = {
     "pictures": Path(os.environ.get("PICTURES_ROOT", "/data/pictures")).resolve(),
 }
 DASHBOARD = Path(os.environ.get("DASHBOARD_FILE", "/config/dashboard.json"))
+LOCALAI_URL = os.environ.get("LOCALAI_URL", "").strip().rstrip("/")
+LOCALAI_TOKEN = os.environ.get("LOCALAI_TOKEN", "").strip()
+STARTED_AT = time.monotonic()
+DASHBOARD_LOCK = threading.Lock()
+DASHBOARD_CACHE: tuple[float, dict] | None = None
+CPU_SAMPLE: tuple[float, int] | None = None
 MUSIC_EXT = {".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".aac", ".wma"}
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 PLAYLIST_EXT = {".m3u", ".m3u8"}
@@ -344,23 +352,159 @@ def picture(entry: Entry) -> bytes:
         return bytes(pixels)
 
 
-def dashboard() -> dict:
-    if not DASHBOARD.is_file():
-        return {"cards": []}
-    if DASHBOARD.stat().st_size > 32768:
-        raise ValueError("dashboard too large")
-    data = json.loads(DASHBOARD.read_text(encoding="utf-8"))
-    cards = []
-    for card in data.get("cards", [])[:6]:
-        if not isinstance(card, dict):
-            continue
-        item = {"label": str(card.get("label", ""))[:40], "value": str(card.get("value", ""))[:48]}
-        percent = card.get("percent")
-        if isinstance(percent, (int, float)) and 0 <= percent <= 100:
-            item["percent"] = int(percent)
+def _read_number(path: str) -> int | None:
+    try:
+        text = Path(path).read_text(encoding="ascii").strip()
+        if not text or text == "max":
+            return None
+        value = int(text)
+        return value if value >= 0 else None
+    except (OSError, ValueError):
+        return None
+
+
+def _human_duration(seconds: float) -> str:
+    total = max(0, int(seconds))
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes = rem // 60
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {minutes}m"
+    return f"{minutes}m"
+
+
+def _human_bytes(value: int) -> str:
+    if value >= 1024 ** 3:
+        return f"{value / 1024 ** 3:.1f} GB"
+    return f"{value / 1024 ** 2:.0f} MB"
+
+
+def _cgroup_memory() -> tuple[int | None, int | None]:
+    current = _read_number("/sys/fs/cgroup/memory.current")
+    maximum = _read_number("/sys/fs/cgroup/memory.max")
+    if current is None:
+        current = _read_number("/sys/fs/cgroup/memory/memory.usage_in_bytes")
+        maximum = _read_number("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+    if maximum is not None and maximum > (1 << 60):
+        maximum = None
+    return current, maximum
+
+
+def _cgroup_cpu_percent() -> int | None:
+    global CPU_SAMPLE
+    usage = None
+    try:
+        for line in Path("/sys/fs/cgroup/cpu.stat").read_text(encoding="ascii").splitlines():
+            key, value = line.split(maxsplit=1)
+            if key == "usage_usec":
+                usage = int(value)
+                break
+    except (OSError, ValueError):
+        pass
+    if usage is None:
+        value = _read_number("/sys/fs/cgroup/cpuacct/cpuacct.usage")
+        usage = value // 1000 if value is not None else None
+    now = time.monotonic()
+    previous = CPU_SAMPLE
+    CPU_SAMPLE = (now, usage) if usage is not None else None
+    if usage is None or previous is None or now <= previous[0] or usage < previous[1]:
+        return None
+    elapsed_usec = (now - previous[0]) * 1_000_000
+    return max(0, min(100, int(round((usage - previous[1]) * 100 / elapsed_usec))))
+
+
+def _localai_snapshot() -> tuple[list[dict], bool]:
+    if not LOCALAI_URL:
+        return [{"label": "LocalAI", "value": "Not configured"}], False
+    parsed = urlsplit(LOCALAI_URL)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return [{"label": "LocalAI", "value": "Invalid URL"}], False
+    headers = {"Accept": "application/json"}
+    if LOCALAI_TOKEN:
+        headers["Authorization"] = "Bearer " + LOCALAI_TOKEN
+    started = time.monotonic()
+    try:
+        request = Request(LOCALAI_URL + "/v1/models", headers=headers, method="GET")
+        with urlopen(request, timeout=3.0) as response:
+            if response.status != 200:
+                raise HTTPError(request.full_url, response.status, "status", response.headers, None)
+            raw = response.read(256 * 1024 + 1)
+        if len(raw) > 256 * 1024:
+            raise ValueError("model response too large")
+        payload = json.loads(raw.decode("utf-8"))
+        models = [str(item.get("id", "")).strip() for item in payload.get("data", []) if isinstance(item, dict)]
+        models = [model for model in models if model]
+        latency = max(0, int(round((time.monotonic() - started) * 1000)))
+        cards = [
+            {"label": "LocalAI", "value": "Online"},
+            {"label": "API latency", "value": f"{latency} ms", "percent": min(100, latency // 10)},
+            {"label": "Models", "value": f"{len(models)} available"},
+        ]
+        if models:
+            cards.append({"label": "First model", "value": models[0][:48]})
+        return cards, True
+    except (OSError, ValueError, TypeError, json.JSONDecodeError, HTTPError, URLError):
+        latency = max(0, int(round((time.monotonic() - started) * 1000)))
+        return [
+            {"label": "LocalAI", "value": "Offline"},
+            {"label": "Last check", "value": f"{latency} ms"},
+        ], False
+
+
+def automatic_dashboard() -> dict:
+    cards, online = _localai_snapshot()
+    current, maximum = _cgroup_memory()
+    if current is not None:
+        item = {"label": "Companion RAM", "value": _human_bytes(current)}
+        if maximum:
+            item["value"] = f"{_human_bytes(current)} / {_human_bytes(maximum)}"
+            item["percent"] = max(0, min(100, int(current * 100 / maximum)))
         cards.append(item)
-    stamp = data.get("updated_at")
-    return {"cards": cards, "updated_at": stamp if isinstance(stamp, (int, float)) and 0 < stamp < 4102444800 else None}
+    cpu = _cgroup_cpu_percent()
+    if cpu is not None:
+        cards.append({"label": "Companion CPU", "value": f"{cpu} %", "percent": cpu})
+    cards.append({"label": "Companion uptime", "value": _human_duration(time.monotonic() - STARTED_AT)})
+    # The panel displays at most six cards. Prefer LocalAI status over optional
+    # companion process details when both are available.
+    return {"cards": cards[:6], "updated_at": int(time.time()), "source": "automatic", "localai_online": online}
+
+
+def dashboard() -> dict:
+    global DASHBOARD_CACHE
+    now = time.monotonic()
+    with DASHBOARD_LOCK:
+        if DASHBOARD_CACHE and now - DASHBOARD_CACHE[0] < 3:
+            return DASHBOARD_CACHE[1]
+        result = None
+        if DASHBOARD.is_file():
+            try:
+                if DASHBOARD.stat().st_size > 32768:
+                    raise ValueError("dashboard too large")
+                data = json.loads(DASHBOARD.read_text(encoding="utf-8"))
+                cards = []
+                for card in data.get("cards", [])[:6]:
+                    if not isinstance(card, dict):
+                        continue
+                    label = str(card.get("label", "")).strip()[:40]
+                    value = str(card.get("value", "")).strip()[:48]
+                    if not label or not value:
+                        continue
+                    item = {"label": label, "value": value}
+                    percent = card.get("percent")
+                    if isinstance(percent, (int, float)) and 0 <= percent <= 100:
+                        item["percent"] = int(percent)
+                    cards.append(item)
+                if cards:
+                    stamp = data.get("updated_at")
+                    result = {"cards": cards, "updated_at": stamp if isinstance(stamp, (int, float)) and 0 < stamp < 4102444800 else None, "source": "file"}
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                result = None
+        if result is None:
+            result = automatic_dashboard()
+        DASHBOARD_CACHE = (now, result)
+        return result
 
 
 def pump_smb(entry: Entry, process: subprocess.Popen) -> None:
@@ -409,7 +553,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             nas = nas_from_headers(self.headers)
             if parsed.path == "/v1/health":
-                self.reply({"ok": True, "smb": smbclient is not None, "nas_configured": nas is not None})
+                self.reply({"ok": True, "smb": smbclient is not None, "nas_configured": nas is not None, "dashboard_source": dashboard().get("source", "unknown")})
                 return
             if parsed.path == "/v1/time":
                 self.reply({"epoch": int(time.time())})

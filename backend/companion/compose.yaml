@@ -5,6 +5,10 @@ services:
       - "${HECTOR_BIND_IP:?Set your private LAN IP}:8090:8090"
     environment:
       HECTOR_TOKEN: ${HECTOR_TOKEN:?Generate a private token}
+      LOCALAI_URL: ${LOCALAI_URL:-http://host.docker.internal:8080}
+      LOCALAI_TOKEN: ${LOCALAI_TOKEN:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ${MUSIC_DIR:-./media/music}:/data/music:ro
       - ${PICTURES_DIR:-./media/pictures}:/data/pictures:ro

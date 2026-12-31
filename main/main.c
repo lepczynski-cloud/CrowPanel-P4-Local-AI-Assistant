@@ -25,7 +25,7 @@
 #include "esp_http_server.h"
 #include "esp_mac.h"
 settings_t settings;
-static QueueHandle_t jobs;
+static QueueHandle_t jobs,urgent_jobs;
 static SemaphoreHandle_t state_mutex,config_mutex;
 static char current_state[64]="BOOT",current_text[ANSWER_MAX]="Initializing Hector.";
 static bool busy=false,wifi_initialized=false;
@@ -41,6 +41,7 @@ static httpd_handle_t setup_httpd;
 static char setup_ap_ssid[33]="Hector-Setup";
 static const char setup_ap_password[]="hector1234";
 static int64_t confirmation_deadline;
+static atomic_bool camera_preview_requested, camera_preview_running;
 static const char*TAG="hector";
 static unsigned last_greeting=99;
 static const char*greetings[]={"Hector online. How may I assist?","All systems ready. Your move.","Good to see you. Ready when you are."};
@@ -587,7 +588,35 @@ bool wifi_start(const settings_t*c)
  }
  return wifi_ready();
 }
-bool submit(job_kind_t kind,const char*prompt){if(!jobs)return false;job_t j={.kind=kind,.cfg=config_copy()};if(prompt&&!text_fits(prompt,sizeof j.prompt))return false;copy_text(j.prompt,sizeof j.prompt,prompt);xSemaphoreTake(state_mutex,portMAX_DELAY);if(busy){xSemaphoreGive(state_mutex);return false;}busy=true;copy_text(current_state,sizeof current_state,"QUEUED");xSemaphoreGive(state_mutex);if(xQueueSend(jobs,&j,0)!=pdTRUE){report("READY","Unable to queue task.",false);return false;}return true;}
+static bool interrupt_job(job_kind_t kind)
+{
+    return kind==JOB_VOICE||kind==JOB_YES||kind==JOB_NO||kind==JOB_CLEAR||kind==JOB_CAMERA_STOP;
+}
+bool submit(job_kind_t kind,const char*prompt)
+{
+    if(!jobs)return false;
+    job_t j={.kind=kind,.cfg=config_copy()};
+    if(prompt&&!text_fits(prompt,sizeof j.prompt))return false;
+    copy_text(j.prompt,sizeof j.prompt,prompt);
+    xSemaphoreTake(state_mutex,portMAX_DELAY);
+    if(busy){
+        const bool interrupt=urgent_jobs&&board_voice_active()&&interrupt_job(kind);
+        if(interrupt){
+            board_voice_stop();
+            copy_text(current_state,sizeof current_state,"INTERRUPTING");
+            copy_text(current_text,sizeof current_text,"Stopping speech and accepting the new request.");
+            xSemaphoreGive(state_mutex);
+            return xQueueOverwrite(urgent_jobs,&j)==pdPASS;
+        }
+        xSemaphoreGive(state_mutex);
+        return false;
+    }
+    busy=true;
+    copy_text(current_state,sizeof current_state,"QUEUED");
+    xSemaphoreGive(state_mutex);
+    if(xQueueSend(jobs,&j,0)!=pdTRUE){report("READY","Unable to queue task.",false);return false;}
+    return true;
+}
 static void reply(const settings_t*s,const char*text,bool speak)
 {
     const char *state=confirmation_pending()?"CONFIRM":"READY";
@@ -613,16 +642,66 @@ static void set_confirmation(confirm_action_t action)
     atomic_store(&pending_action, action);
     confirmation_deadline = esp_timer_get_time() + 60 * 1000000LL;
 }
+static void camera_preview_task(void *unused)
+{
+    (void)unused;
+    uint8_t *frame=heap_caps_malloc(PIC_BYTES,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    const int64_t deadline=esp_timer_get_time()+60LL*1000000LL;
+    bool failed=false;
+    if(!frame){
+        board_camera_stream_stop();
+        atomic_store(&camera_preview_requested,false);
+        atomic_store(&camera_preview_running,false);
+        ESP_LOGE(TAG,"Live camera preview: insufficient PSRAM");
+        vTaskDelete(NULL);
+        return;
+    }
+    while(atomic_load(&camera_preview_requested)&&esp_timer_get_time()<deadline){
+        if(!board_camera_stream_frame(frame,PIC_BYTES)){failed=true;break;}
+        visual_picture("Live camera",frame);
+        // The panel remains responsive while delivering a visibly fluid local
+        // preview. The model receives a separate still frame only on request.
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    board_camera_stream_stop();
+    free(frame);
+    atomic_store(&camera_preview_requested,false);
+    atomic_store(&camera_preview_running,false);
+    if(failed)ESP_LOGW(TAG,"Live camera stopped after capture failure: %s",board_camera_last_error());
+    else ESP_LOGI(TAG,"Live camera preview stopped");
+    vTaskDelete(NULL);
+}
+
+static void camera_preview_stop(bool clear_view)
+{
+    atomic_store(&camera_preview_requested,false);
+    for(unsigned i=0;i<35&&atomic_load(&camera_preview_running);++i)vTaskDelay(pdMS_TO_TICKS(50));
+    if(board_camera_stream_active())board_camera_stream_stop();
+    if(clear_view)visual_clear();
+}
+
 static bool capture_preview(char *out,size_t cap)
 {
-    uint8_t *frame=heap_caps_malloc(PIC_BYTES,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    if(!frame){snprintf(out,cap,"Not enough memory for the camera preview.");return false;}
-    bool ok=board_camera_test(frame,PIC_BYTES,out,cap);
-    if(ok)visual_picture("Camera preview",frame);
-    free(frame);return ok;
+    if(atomic_load(&camera_preview_running)||board_camera_stream_active()){
+        snprintf(out,cap,"Live camera is already running. Use Stop camera when finished.");
+        return true;
+    }
+    if(!board_camera_stream_start(out,cap))return false;
+    atomic_store(&camera_preview_requested,true);
+    atomic_store(&camera_preview_running,true);
+    if(xTaskCreate(camera_preview_task,"camera_live",8192,NULL,4,NULL)!=pdPASS){
+        atomic_store(&camera_preview_requested,false);
+        atomic_store(&camera_preview_running,false);
+        board_camera_stream_stop();
+        snprintf(out,cap,"Unable to start the live camera task.");
+        return false;
+    }
+    snprintf(out,cap,"Live camera started. It will stop automatically after one minute.");
+    return true;
 }
 static bool capture_photo(char *out,size_t cap)
 {
+    camera_preview_stop(false);
     free(pending_photo);pending_photo=NULL;pending_photo_size=0;
     report("CAMERA ACTIVE","Capturing a photo for review.",true);
     uint8_t *jpeg=board_snapshot(&pending_photo_size);
@@ -753,6 +832,7 @@ static bool command(const settings_t*s,const command_t*c,char*out,size_t cap,boo
  case CMD_SD_PICTURES:visual_clear();storage_list_pictures(c->argument,out,cap);break;
  case CMD_SAVE_PHOTO:storage_save_camera_photo(out,cap);break;
  case CMD_CAMERA_PREVIEW:capture_preview(out,cap);break;
+ case CMD_CAMERA_STOP:camera_preview_stop(true);snprintf(out,cap,"Camera preview stopped.");break;
  case CMD_CAPTURE_PHOTO:if(!capture_photo(out,cap))cancel_confirmation();break;
  case CMD_PICTURE:
    visual_clear();
@@ -787,13 +867,15 @@ static bool command(const settings_t*s,const command_t*c,char*out,size_t cap,boo
 static void handle(job_t*j,char*answer)
 {
  settings_t*s=&j->cfg;char question[ASK_MAX];snprintf(question,sizeof question,"%s",j->prompt);answer[0]=0;bool vision=j->kind==JOB_VISION;
+ if((j->kind==JOB_VOICE||vision)&&atomic_load(&camera_preview_running))camera_preview_stop(false);
  const bool interrupted_music=(j->kind==JOB_VOICE||vision)&&media_active();
  if(j->kind==JOB_VOICE||vision||j->kind==JOB_CONNECT||j->kind==JOB_TEST_SPEAKER||j->kind==JOB_TEST_MIC||j->kind==JOB_TEST_VOICE){if(!media_pause()){report("ERROR","Audio is still stopping. Please try again.",false);return;}}
  if(j->kind==JOB_SETUP_AP){char info[180];if(setup_ap_active())setup_ap_stop();else setup_ap_start();setup_ap_describe(info,sizeof info);report(setup_ap_active()?"SETUP AP":"READY",info,false);return;}
  if(j->kind==JOB_TEST_SPEAKER){report("AUDIO TEST","Playing three test tones.",true);board_volume(s->volume);board_speaker_test(answer,ANSWER_MAX);reply(s,answer,false);return;}
  if(j->kind==JOB_TEST_MIC){report("MIC TEST","Speak for two seconds. Hector will play the recording back.",true);board_microphone_test(answer,ANSWER_MAX,true);reply(s,answer,false);return;}
- if(j->kind==JOB_TEST_CAMERA){visual_clear();report("CAMERA TEST","Capturing one SC2336 frame.",true);capture_preview(answer,ANSWER_MAX);reply(s,answer,false);return;}
- if(j->kind==JOB_CAPTURE_PHOTO){cancel_confirmation();visual_clear();if(!capture_photo(answer,ANSWER_MAX))cancel_confirmation();reply(s,answer,false);return;}
+ if(j->kind==JOB_TEST_CAMERA){visual_clear();report("CAMERA LIVE","Starting the SC2336 live preview.",true);capture_preview(answer,ANSWER_MAX);reply(s,answer,false);return;}
+ if(j->kind==JOB_CAMERA_STOP){camera_preview_stop(true);reply(s,"Camera preview stopped.",false);return;}
+ if(j->kind==JOB_CAPTURE_PHOTO){cancel_confirmation();camera_preview_stop(false);visual_clear();if(!capture_photo(answer,ANSWER_MAX))cancel_confirmation();reply(s,answer,false);return;}
  if(j->kind==JOB_SD_PICTURE_SELECT){storage_select_picture((unsigned)strtoul(j->prompt,NULL,10),answer,ANSWER_MAX);reply(s,answer,false);return;}
  if(j->kind==JOB_SD_REFRESH){bool ok=storage_refresh();storage_status_t sd;storage_status(&sd);if(ok)snprintf(answer,ANSWER_MAX,"Card refreshed: %u songs, %u pictures.",sd.music_count,sd.picture_count);else snprintf(answer,ANSWER_MAX,"Card not readable. Power off before reseating the card.");reply(s,answer,false);return;}
  if(j->kind==JOB_TEST_VOICE){if(!s->host[0]||!ensure_network(s)){reply(s,"Configure LocalAI and Wi-Fi before testing Hector's voice.",false);return;}const char *phrase=s->polish?"Hector gotowy. System glosowy dziala prawidlowo.":"Hector online. Voice system operational.";report("VOICE TEST",phrase,true);if(ai_speak(s,phrase))reply(s,"Voice test completed.",false);else{snprintf(answer,ANSWER_MAX,"Voice test failed: %.180s",ai_last_error());reply(s,answer,false);}return;}
@@ -846,7 +928,8 @@ static void handle(job_t*j,char*answer)
  }
  uint8_t*image=NULL;size_t image_len=0;
  if(vision){
-   report("CAMERA ACTIVE","Capturing one frame. No continuous stream.",true);
+   camera_preview_stop(false);
+   report("CAMERA ACTIVE","Capturing one frame for local vision analysis.",true);
    image=board_snapshot(&image_len);
    if(!image){if(interrupted_music)reply_with_resume(s,board_camera_last_error(),false);else report("ERROR",board_camera_last_error(),false);return;}
    if(!question[0])snprintf(question,sizeof question,"%s",s->polish?"Co widzisz? Opisz przedmioty i najwazniejsze szczegoly.":"What do you see? Describe the visible objects and important details.");
@@ -857,8 +940,18 @@ static void handle(job_t*j,char*answer)
  if(!ok){if(interrupted_music)reply_with_resume(s,answer[0]?answer:"Local model request failed.",false);else report("ERROR",answer[0]?answer:"Local model request failed.",false);return;}
  if(interrupted_music)reply_with_resume(s,answer,true);else reply(s,answer,true);
 }
-static bool queued(void){return uxQueueMessagesWaiting(jobs)>0;}
-static void worker(void*a){(void)a;job_t j;char*answer=malloc(ANSWER_MAX);if(!answer){report("ERROR","Insufficient memory.",false);vTaskDelete(NULL);return;}int64_t last_wake=0,last_sync=0,last_sd_refresh=0;for(;;){if(xQueueReceive(jobs,&j,pdMS_TO_TICKS(150))==pdTRUE){handle(&j,answer);continue;}
+static bool queued(void){return uxQueueMessagesWaiting(jobs)>0||(urgent_jobs&&uxQueueMessagesWaiting(urgent_jobs)>0);}
+static void worker(void*a)
+{
+ (void)a;job_t j;char*answer=malloc(ANSWER_MAX);
+ if(!answer){report("ERROR","Insufficient memory.",false);vTaskDelete(NULL);return;}
+ int64_t last_wake=0,last_sync=0,last_sd_refresh=0;
+ for(;;){
+  bool urgent=urgent_jobs&&xQueueReceive(urgent_jobs,&j,0)==pdTRUE;
+  if(urgent||xQueueReceive(jobs,&j,pdMS_TO_TICKS(150))==pdTRUE){
+   if(urgent)report("QUEUED","Speech stopped. Processing the new request.",true);
+   handle(&j,answer);continue;
+  }
  settings_t s=config_copy();int64_t now=esp_timer_get_time();if(!queued()&&!media_active()&&!confirmation_pending()&&now-last_sd_refresh>10000000LL){storage_status_t sd;storage_status(&sd);if(sd.mounted)storage_refresh();last_sd_refresh=now+50000000LL;}if(confirmation_pending()&&now>confirmation_deadline){waiting_weather_city=false;cancel_confirmation();if(!queued())report("READY","Confirmation expired.",false);}
  if(waiting_weather_city&&!confirmation_pending()&&now>weather_city_deadline)waiting_weather_city=false;
  if(!queued()&&timer_due()){report("TIMER","Your timer has expired.",false);/* Visual alert only; never interrupt music. */}
@@ -955,7 +1048,8 @@ void app_main(void)
     state_mutex = xSemaphoreCreateMutex();
     config_mutex = xSemaphoreCreateMutex();
     jobs = xQueueCreate(1, sizeof(job_t));
-    if (!state_mutex || !config_mutex || !jobs) {
+    urgent_jobs = xQueueCreate(1, sizeof(job_t));
+    if (!state_mutex || !config_mutex || !jobs || !urgent_jobs) {
         ui_boot_status("Startup memory allocation failed. See UART log.");
         ESP_LOGE(TAG, "FATAL stage 3/7: unable to allocate startup resources");
         return;
