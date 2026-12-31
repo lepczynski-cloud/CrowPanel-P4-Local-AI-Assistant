@@ -1,4 +1,5 @@
 #include "app.h"
+#include "commands.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -31,12 +32,19 @@
 static const char *TAG = "storage";
 static SemaphoreHandle_t storage_lock;
 static sdmmc_card_t *storage_card;
-static storage_status_t cached;
+static storage_status_t cached,published;
+static portMUX_TYPE status_mux=portMUX_INITIALIZER_UNLOCKED;
+static void publish_status(void){portENTER_CRITICAL(&status_mux);published=cached;portEXIT_CRITICAL(&status_mux);}
 
 typedef struct {
     char path[256];
     char title[96];
 } picture_entry_t;
+// Owned by the serial assistant worker. A tap uses the exact indexed path,
+// not a truncated display name or a fresh, potentially reordered scan.
+static picture_entry_t gallery[6];
+static unsigned gallery_count;
+static bool decode_picture(const char *path,const char *title,char *out,size_t cap);
 
 static bool copy_text_checked(char *dst, size_t cap, const char *src)
 {
@@ -83,7 +91,8 @@ static bool text_contains(const char *text, const char *query)
     for (const char *p = text; *p; ++p) {
         if (!strncasecmp(p, query, n)) return true;
     }
-    return false;
+    char a[384],b[384];normalize(text,a,sizeof a);normalize(query,b,sizeof b);
+    return b[0]&&strstr(a,b)!=NULL;
 }
 
 static void ensure_directory(const char *path)
@@ -145,7 +154,6 @@ bool storage_mount(void)
     storage_take();
     if (!storage_lock) return false;
     if (cached.mounted) {
-        refresh_locked();
         storage_give();
         return true;
     }
@@ -170,6 +178,7 @@ bool storage_mount(void)
         cached.mounted = false;
         snprintf(cached.detail, sizeof(cached.detail), "microSD unavailable: %s", esp_err_to_name(err));
         ESP_LOGI(TAG, "%s", cached.detail);
+        publish_status();
         storage_give();
         return false;
     }
@@ -180,6 +189,7 @@ bool storage_mount(void)
     ensure_directory(SD_PHOTOS_DIR);
     ensure_directory(SD_PLAYLISTS_DIR);
     refresh_locked();
+    publish_status();
     ESP_LOGI(TAG, "microSD mounted: total=%llu free=%llu music=%u pictures=%u",
              (unsigned long long)cached.total_bytes, (unsigned long long)cached.free_bytes,
              cached.music_count, cached.picture_count);
@@ -192,6 +202,7 @@ bool storage_refresh(void)
     if (!storage_mount()) return false;
     storage_take();
     refresh_locked();
+    publish_status();
     storage_give();
     return true;
 }
@@ -199,10 +210,9 @@ bool storage_refresh(void)
 void storage_status(storage_status_t *out)
 {
     if (!out) return;
-    memset(out, 0, sizeof(*out));
-    storage_take();
-    if (storage_lock) *out = cached;
-    storage_give();
+    portENTER_CRITICAL(&status_mux);
+    *out=published;
+    portEXIT_CRITICAL(&status_mux);
 }
 
 static void human_bytes(uint64_t bytes, char *out, size_t cap)
@@ -281,8 +291,10 @@ static unsigned collect_pictures(const char *dir, const char *query, picture_ent
         const char *relative = path;
         if (!strncmp(relative, SD_ROOT "/", strlen(SD_ROOT) + 1)) relative += strlen(SD_ROOT) + 1;
         if (!text_contains(entry->d_name, query) && !text_contains(relative, query)) continue;
-        if (!copy_text_checked(items[count].path, sizeof(items[count].path), path) ||
-            !copy_text_checked(items[count].title, sizeof(items[count].title), relative)) continue;
+        if(!copy_text_checked(items[count].path,sizeof items[count].path,path))continue;
+        size_t title_len=strlen(relative);
+        if(title_len>=sizeof items[count].title){title_len=sizeof items[count].title-1;while(title_len&&((unsigned char)relative[title_len]&0xc0)==0x80)title_len--;}
+        memcpy(items[count].title,relative,title_len);items[count].title[title_len]=0;
         count++;
     }
     closedir(handle);
@@ -295,9 +307,11 @@ bool storage_list_pictures(const char *query, char *out, size_t cap)
         snprintf(out, cap, "No readable microSD card. Use FAT32 and place JPEG files in /pictures.");
         return false;
     }
-    picture_entry_t items[6] = {0};
-    unsigned count = collect_pictures(SD_PICTURES_DIR, query, items, 0, 6, 0);
-    if (count < 6) count = collect_pictures(SD_PHOTOS_DIR, query, items, count, 6, 0);
+    gallery_count=0;
+    memset(gallery,0,sizeof gallery);
+    unsigned count = collect_pictures(SD_PICTURES_DIR, query, gallery, 0, 6, 0);
+    if (count < 6) count = collect_pictures(SD_PHOTOS_DIR, query, gallery, count, 6, 0);
+    gallery_count=count;
     if (!count) {
         snprintf(out, cap, query && *query ? "No matching JPEG image on microSD." : "No JPEG images in /pictures or /photos.");
         return false;
@@ -305,11 +319,13 @@ bool storage_list_pictures(const char *query, char *out, size_t cap)
     card_t cards[6] = {0};
     for (unsigned i = 0; i < count; ++i) {
         snprintf(cards[i].label, sizeof(cards[i].label), "IMAGE %u", i + 1);
-        copy_text_checked(cards[i].value, sizeof(cards[i].value), items[i].title);
+        size_t len=strlen(gallery[i].title);
+        if(len>=sizeof cards[i].value){len=sizeof cards[i].value-1;while(len&&((unsigned char)gallery[i].title[len]&0xc0)==0x80)len--;}
+        memcpy(cards[i].value,gallery[i].title,len);cards[i].value[len]=0;
         cards[i].percent = -1;
     }
-    visual_cards("Pictures on microSD", cards, count);
-    snprintf(out, cap, "I found %u picture%s. Say show picture followed by a file name.",
+    visual_gallery(cards,count);
+    snprintf(out, cap, "Showing %u matching picture%s. Tap a file or ask for its name.",
              count, count == 1 ? "" : "s");
     return true;
 }
@@ -336,77 +352,69 @@ static uint8_t *read_file(const char *path, size_t limit, size_t *size)
     return data;
 }
 
-static bool decode_picture(const char *path, const char *title, char *out, size_t cap)
+bool storage_preview_jpeg(const uint8_t *jpeg,size_t jpeg_size,const char *title,char *out,size_t cap)
 {
-    if (out && cap) out[0] = 0;
-    size_t jpeg_size = 0;
-    uint8_t *jpeg = read_file(path, STORAGE_MAX_JPEG_BYTES, &jpeg_size);
-    if (!jpeg) {
-        snprintf(out, cap, "The selected JPEG cannot be read or is larger than 8 MB.");
-        return false;
+    if(!jpeg||!jpeg_size||jpeg_size>STORAGE_MAX_JPEG_BYTES){snprintf(out,cap,"JPEG is missing or larger than 8 MB.");return false;}
+    jpeg_decode_picture_info_t info={0};
+    esp_err_t err=jpeg_decoder_get_info(jpeg,(uint32_t)jpeg_size,&info);
+    if(err!=ESP_OK||!info.width||!info.height){snprintf(out,cap,"Unsupported JPEG header. Use a baseline JPEG.");return false;}
+    // ESP-IDF 5.5.4 pads to the sampling MCU dimensions, not always 16x16.
+    const bool gray=info.sample_method==JPEG_DOWN_SAMPLING_GRAY;
+    unsigned ax=8,ay=8;
+    if(info.sample_method==JPEG_DOWN_SAMPLING_YUV422)ax=16;
+    else if(info.sample_method==JPEG_DOWN_SAMPLING_YUV420){ax=16;ay=16;}
+    else if(info.sample_method!=JPEG_DOWN_SAMPLING_YUV444&&!gray){snprintf(out,cap,"Unsupported JPEG sampling.");return false;}
+    if(info.width>4096||info.height>4096){snprintf(out,cap,"JPEG exceeds the supported dimensions.");return false;}
+    unsigned pw=(info.width+ax-1U)&~(ax-1U),ph=(info.height+ay-1U)&~(ay-1U);
+    if((uint64_t)pw*ph>STORAGE_MAX_JPEG_PIXELS){snprintf(out,cap,"Image too large. Use baseline JPEG up to about 1920 x 1080.");return false;}
+    if(((uint64_t)info.width*info.height)%8U){snprintf(out,cap,"JPEG dimensions not supported by this hardware decoder. Resize to multiples of 8.");return false;}
+    const size_t requested=(size_t)pw*ph*(gray?1U:2U);
+    size_t allocated=0;
+    const jpeg_decode_memory_alloc_cfg_t memory_cfg={.buffer_direction=JPEG_DEC_ALLOC_OUTPUT_BUFFER};
+    uint8_t *decoded=jpeg_alloc_decoder_mem(requested,&memory_cfg,&allocated);
+    uint16_t *picture=heap_caps_malloc(PIC_BYTES,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    jpeg_decoder_handle_t decoder=NULL;bool ok=false;
+    if(!decoded||allocated<requested||!picture){err=ESP_ERR_NO_MEM;goto done;}
+    const jpeg_decode_engine_cfg_t engine_cfg={.intr_priority=0,.timeout_ms=3000};
+    err=jpeg_new_decoder_engine(&engine_cfg,&decoder);if(err!=ESP_OK)goto done;
+    const jpeg_decode_cfg_t decode_cfg={.output_format=gray?JPEG_DECODE_OUT_FORMAT_GRAY:JPEG_DECODE_OUT_FORMAT_RGB565,.rgb_order=JPEG_DEC_RGB_ELEMENT_ORDER_BGR,.conv_std=JPEG_YUV_RGB_CONV_STD_BT601};
+    uint32_t decoded_size=0;
+    err=jpeg_decoder_process(decoder,&decode_cfg,jpeg,(uint32_t)jpeg_size,decoded,(uint32_t)allocated,&decoded_size);
+    if(err!=ESP_OK)goto done;
+    if(decoded_size!=requested){err=ESP_ERR_INVALID_SIZE;goto done;}
+    // Fit the whole photo, without cropping portraits. Letterbox with dark background.
+    unsigned dw=PIC_W,dh=PIC_H;
+    if((uint64_t)info.width*PIC_H>(uint64_t)info.height*PIC_W)dh=(unsigned)((uint64_t)info.height*PIC_W/info.width);
+    else dw=(unsigned)((uint64_t)info.width*PIC_H/info.height);
+    if(!dw)dw=1;
+    if(!dh)dh=1;
+    memset(picture,0,PIC_BYTES);
+    unsigned x0=(PIC_W-dw)/2U,y0=(PIC_H-dh)/2U;
+    for(unsigned y=0;y<dh;y++)for(unsigned x=0;x<dw;x++){
+        unsigned sy=(unsigned)((uint64_t)y*info.height/dh),sx=(unsigned)((uint64_t)x*info.width/dw);
+        size_t idx=(size_t)sy*pw+sx;uint16_t pix;
+        if(gray){unsigned g=decoded[idx];pix=(uint16_t)(((g>>3)<<11)|((g>>2)<<5)|(g>>3));}
+        else pix=((const uint16_t*)decoded)[idx];
+        picture[(size_t)(y0+y)*PIC_W+x0+x]=pix;
     }
-    jpeg_decode_picture_info_t info = {0};
-    if (jpeg_decoder_get_info(jpeg, (uint32_t)jpeg_size, &info) != ESP_OK || !info.width || !info.height) {
-        free(jpeg);
-        snprintf(out, cap, "The selected file is not a supported JPEG image.");
-        return false;
-    }
-    const unsigned padded_w = (info.width + 15U) & ~15U;
-    const unsigned padded_h = (info.height + 15U) & ~15U;
-    if ((uint64_t)padded_w * padded_h > STORAGE_MAX_JPEG_PIXELS) {
-        free(jpeg);
-        snprintf(out, cap, "This JPEG is too large. Use an image up to about 1920 x 1080 pixels.");
-        return false;
-    }
-
-    const size_t requested = (size_t)padded_w * padded_h * 2U;
-    size_t allocated = 0;
-    const jpeg_decode_memory_alloc_cfg_t memory_cfg = {.buffer_direction = JPEG_DEC_ALLOC_OUTPUT_BUFFER};
-    uint8_t *decoded = jpeg_alloc_decoder_mem(requested, &memory_cfg, &allocated);
-    uint16_t *picture = heap_caps_malloc(PIC_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    jpeg_decoder_handle_t decoder = NULL;
-    bool ok = false;
-    if (!decoded || allocated < requested || !picture) goto done;
-
-    const jpeg_decode_engine_cfg_t engine_cfg = {.intr_priority = 0, .timeout_ms = 3000};
-    if (jpeg_new_decoder_engine(&engine_cfg, &decoder) != ESP_OK) goto done;
-    const jpeg_decode_cfg_t decode_cfg = {
-        .output_format = JPEG_DECODE_OUT_FORMAT_RGB565,
-        .rgb_order = JPEG_DEC_RGB_ELEMENT_ORDER_BGR,
-        .conv_std = JPEG_YUV_RGB_CONV_STD_BT601,
-    };
-    uint32_t decoded_size = 0;
-    if (jpeg_decoder_process(decoder, &decode_cfg, jpeg, (uint32_t)jpeg_size,
-                             decoded, (uint32_t)allocated, &decoded_size) != ESP_OK ||
-        decoded_size < requested) goto done;
-
-    const uint16_t *source = (const uint16_t *)decoded;
-    unsigned crop_w = info.width, crop_h = info.height, crop_x = 0, crop_y = 0;
-    if ((uint64_t)info.width * PIC_H > (uint64_t)info.height * PIC_W) {
-        crop_w = (unsigned)((uint64_t)info.height * PIC_W / PIC_H);
-        crop_x = (info.width - crop_w) / 2U;
-    } else {
-        crop_h = (unsigned)((uint64_t)info.width * PIC_H / PIC_W);
-        crop_y = (info.height - crop_h) / 2U;
-    }
-    for (unsigned y = 0; y < PIC_H; ++y) {
-        const unsigned sy = crop_y + (unsigned)((uint64_t)y * crop_h / PIC_H);
-        for (unsigned x = 0; x < PIC_W; ++x) {
-            const unsigned sx = crop_x + (unsigned)((uint64_t)x * crop_w / PIC_W);
-            picture[(size_t)y * PIC_W + x] = source[(size_t)sy * padded_w + sx];
-        }
-    }
-    visual_picture(title, (const uint8_t *)picture);
-    snprintf(out, cap, "Showing %s from microSD.", title);
-    ok = true;
-
+    visual_picture(title,(const uint8_t*)picture);snprintf(out,cap,"Showing %s.",title);ok=true;
+    ESP_LOGI(TAG,"JPEG preview: %ux%u, stride=%u, bytes=%u",(unsigned)info.width,(unsigned)info.height,pw,(unsigned)decoded_size);
 done:
-    if (decoder) jpeg_del_decoder_engine(decoder);
-    free(decoded);
-    free(picture);
-    free(jpeg);
-    if (!ok && !out[0]) snprintf(out, cap, "JPEG decoding failed.");
+    if(decoder)jpeg_del_decoder_engine(decoder);
+    free(decoded);free(picture);
+    if(!ok){ESP_LOGW(TAG,"JPEG decode failed: %s",esp_err_to_name(err));snprintf(out,cap,"JPEG preview failed: %s. Try a baseline, non-progressive JPEG.",esp_err_to_name(err));}
     return ok;
+}
+static bool decode_picture(const char *path,const char *title,char *out,size_t cap)
+{
+    size_t n=0;uint8_t *jpeg=read_file(path,STORAGE_MAX_JPEG_BYTES,&n);
+    if(!jpeg){snprintf(out,cap,"Cannot read this JPEG (maximum 8 MB).");return false;}
+    bool ok=storage_preview_jpeg(jpeg,n,title,out,cap);free(jpeg);return ok;
+}
+bool storage_select_picture(unsigned index,char *out,size_t cap)
+{
+    if(index>=gallery_count){snprintf(out,cap,"Picture selection expired. Open the gallery again.");return false;}
+    return decode_picture(gallery[index].path,gallery[index].title,out,cap);
 }
 
 bool storage_show_picture(const char *query, char *out, size_t cap)
@@ -440,6 +448,11 @@ bool storage_save_camera_photo(char *out, size_t cap)
         snprintf(out, cap, "Camera capture failed. Check the CSI cable and camera test.");
         return false;
     }
+    bool saved=storage_save_jpeg(jpeg,jpeg_size,out,cap);free(jpeg);return saved;
+}
+bool storage_save_jpeg(const uint8_t *jpeg,size_t jpeg_size,char *out,size_t cap)
+{
+    if(!jpeg||!jpeg_size||!storage_mount()){snprintf(out,cap,"No writable card or photo.");return false;}
     char filename[96];
     const time_t now = time(NULL);
     if (now >= 1700000000) {
@@ -454,12 +467,15 @@ bool storage_save_camera_photo(char *out, size_t cap)
     }
     char path[192];
     snprintf(path, sizeof(path), "%s/%s", SD_PHOTOS_DIR, filename);
+    struct stat existing;
+    if(stat(path,&existing)==0){snprintf(filename,sizeof filename,"Hector_%llu.jpg",(unsigned long long)(esp_timer_get_time()/1000));snprintf(path,sizeof path,"%s/%s",SD_PHOTOS_DIR,filename);}
+    if(stat(path,&existing)==0){snprintf(out,cap,"A photo with this name already exists. Please retry.");return false;}
     FILE *file = fopen(path, "wb");
+    const bool opened=file!=NULL;
     bool ok = file && fwrite(jpeg, 1, jpeg_size, file) == jpeg_size && fflush(file) == 0;
-    if (file) fclose(file);
-    free(jpeg);
+    if (file && fclose(file)!=0)ok=false;
     if (!ok) {
-        remove(path);
+        if(opened)remove(path);
         snprintf(out, cap, "The photo could not be written to microSD.");
         return false;
     }

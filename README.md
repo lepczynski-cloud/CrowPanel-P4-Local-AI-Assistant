@@ -6,14 +6,14 @@ A private, voice-first desktop assistant for the **Elecrow ESP32 P4-Advance HMI 
 
 ![Illustrative preview of the Hector interface](web/assets/panel-preview.svg)
 
-> **Hardware warning:** version 0.4.4 targets PCB V1.1 and pre-3.0 ESP32-P4 silicon only. Do not install it on the newer V2.0 board. Read [hardware and USB installation notes](docs/HARDWARE.md) before the first flash.
+> **Hardware warning:** version 0.4.5 targets PCB V1.1 and pre-3.0 ESP32-P4 silicon only. Do not install it on the newer V2.0 board. Read [hardware and USB installation notes](docs/HARDWARE.md) before the first flash.
 
 ## Highlights
 
 - **Safer updates from older releases:** saved settings are migrated in PSRAM instead of on the main task stack, and optional media/decoder services start only after the home screen is rendered. A retained startup marker prevents an early panic from becoming an endless splash/restart loop.
 - **Natural local assistant:** Hector identifies himself as a local virtual assistant and returns only the final answer. Internal model reasoning, `<think>` blocks and common planning text are filtered before display or speech.
 - **Jarvis-like personality:** calm, loyal, practical and concise, with occasional dry humor. Hector is not flirtatious and does not use sexual jokes.
-- **Spoken replies:** LocalAI TTS is played through the panel speakers. Long answers are split into natural chunks. The firmware supports `/v1/audio/speech` and a guarded `/tts` route fallback.
+- **Spoken replies:** LocalAI TTS is played through the panel speakers. Long answers are split into natural chunks. The firmware supports `/v1/audio/speech` and a guarded `/tts` route fallback. TTS WAV playback supports PCM16, PCM24, PCM32 and IEEE float32 at 8–48 kHz, mono or stereo.
 - **Voice and touch:** use the Talk button or enable the configurable wake phrase, default `Hey Hector`. Wake listening is disabled during music playback and in Settings. Pressing Talk during music pauses the track; after the interaction Hector offers a Yes/No resume confirmation.
 - **Camera vision:** ask “What do you see?” to capture one image and send it to the configured local vision model.
 - **Device control:** voice commands can change speaker volume, display brightness, camera brightness, contrast, saturation, mirror and vertical flip.
@@ -34,14 +34,15 @@ Open **Settings > Hardware tests**:
 | Camera preview | SC2336 capture, current camera controls and preview rendering |
 | Hector voice | LocalAI TTS model, selected voice and speaker playback |
 
-Run the tests in that order. If Speaker tones works but Hector voice does not, check the TTS model ID, voice ID and LocalAI logs. If Mic + playback is very quiet, check the microphone cable and PDM path before testing speech recognition.
+Run the tests in that order. Tests open a result or preview dialog within Settings. Close the dialog to return to the same settings view. Tap a text field briefly to open the keyboard; scrolling does not open it. If Speaker tones works but Hector voice does not, check the TTS model ID, voice ID and LocalAI logs. If Mic + playback is very quiet, check the microphone cable and PDM path before testing speech recognition.
 
 ## Assistant behavior
 
 Hector uses the same practical interaction pattern as the camera assistant project, adapted to a professional desk-assistant personality:
 
 - short answers by default;
-- immediate TTS when **Speak replies** is enabled;
+- spoken replies when **Speak replies** is enabled; the startup greeting is text-only;
+- local silence detection before sending audio to STT;
 - one bounded retry if a model returns reasoning but no final answer;
 - local responses for identity, greetings, thanks and device controls;
 - no arbitrary execution of model-generated commands;
@@ -59,6 +60,8 @@ Example commands:
 | Set camera contrast to 60 percent | Save and apply a camera control |
 | Mirror the camera | Enable horizontal camera flip |
 | What do you see? | Capture one image for the vision model |
+| Open camera / show me what I look like | Show a single camera frame locally |
+| Take a photo | Review a capture, then choose Save or Retake |
 | Play music | Ask for a song or artist and request confirmation |
 | Play playlist evening | Find a matching M3U/M3U8 playlist |
 | Play SD jazz | Find a matching MP3 or WAV file in `/music` and its subfolders |
@@ -67,8 +70,9 @@ Example commands:
 | Save a photo | Capture one camera JPEG into `/photos` |
 | Show pictures | List JPEG file names from `/pictures` and `/photos` |
 | Show picture sunset | Display the uniquely matching JPEG from microSD, or fall back to the companion |
-| Show weather | Display current weather and the 24-hour forecast |
-| What time is it? | Display and announce synchronized local time |
+| Show weather | Display weather for the configured location |
+| Show weather in London | Request weather for another location without changing saved settings |
+| Show clock / what time is it? | Display and announce synchronized local time |
 | Set a timer for 5 minutes | Start a local visual timer |
 
 ## QNAP and music
@@ -102,7 +106,7 @@ On first successful mount Hector creates:
 
 Direct playback supports MP3 and PCM16 WAV. WAV may be mono or stereo at 8 to 48 kHz; the firmware converts it to the panel's 16 kHz mono output path. Up to 32 matching tracks are shown at once. Folder names are included in search, so a command such as `Play SD jazz` can select files placed in `/music/Jazz`.
 
-Settings shows whether the card is mounted, total and free space, and the number of music and JPEG files. **Save camera photo** writes a timestamped JPEG to `/photos`. **Browse pictures** lists file names from `/pictures` and `/photos`; say `Show picture NAME` to display a unique match. The embedded gallery currently decodes JPEG only and lists names rather than generating thumbnail grids.
+Settings shows whether the card is mounted, total and free space, and the number of music and JPEG files. Use **Refresh card** to rescan a mounted card. Hector also periodically rescans while idle. The photo review dialog allows saving a timestamped capture to `/photos` or retaking it. **Browse pictures** lists up to six file names from `/pictures` and `/photos`; tap an entry or say `Show picture NAME` to display a unique match. The gallery supports baseline JPEG (within the decoder size limit, approximately 1920 x 1088) rather than progressive JPEG, and lists names rather than generating thumbnail grids. Music Library highlights the current track; playback controls remain in the bottom dock.
 
 Network formats such as FLAC, AAC, M4A, OGG, OPUS and WMA remain available through the companion and FFmpeg. Named M3U/M3U8 playlists are currently read from the network/QNAP library, not from the microSD `/playlists` folder.
 
@@ -149,7 +153,7 @@ TTS: pocket-tts
 Voice: alba
 ```
 
-Use the exact IDs returned by your own `/v1/models`. See [LocalAI setup](docs/LOCALAI_SETUP.md).
+Use the exact IDs returned by your own `/v1/models`. Pocket TTS is intended for English; select a compatible Polish TTS model if Polish replies are enabled. See [LocalAI setup](docs/LOCALAI_SETUP.md).
 
 ## Architecture
 

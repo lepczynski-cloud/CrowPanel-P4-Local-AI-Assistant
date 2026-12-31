@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.5
+
+- Open the settings keyboard only on a short tap; highlight the edited field and blink the cursor. Preserve settings navigation during hardware tests.
+- Support PCM16/24/32 and float32 TTS WAV, with input validation and playback diagnostics; keep the startup greeting text-only.
+- Detect silence locally before STT, improve final-answer filtering, and handle clock, weather and camera commands in firmware.
+- Add on-demand camera review with Save or Retake, improve baseline JPEG decoding and RGB888 preview conversion, and support tapping gallery entries.
+- Rescan mounted microSD media manually and periodically while idle. Remove duplicate music controls and highlight the current library track.
+- Preserve the V1.1 display, ESP-Hosted, pin mapping, boot configuration, partitions and dependencies.
+
 ## 0.4.4
 
 - Fix a likely post-splash restart when updating a device that already contains v1-v4 settings in NVS: migrate all large settings structures in PSRAM instead of placing several 1-1.5 KiB blobs and return values on the 8 KiB main-task stack.

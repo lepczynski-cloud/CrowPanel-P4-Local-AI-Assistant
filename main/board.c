@@ -545,6 +545,56 @@ done:
 
 uint8_t *board_record(size_t *size) { return board_record_seconds(size, RECORD_SECONDS, NULL); }
 
+// Push-to-talk: bounded wait for speech, pre-roll and trailing silence. This
+// does not run in the background and never sends an empty recording to STT.
+uint8_t *board_record_utterance(size_t *size, bool *no_speech)
+{
+    enum { CHUNK=256, WAIT_CHUNKS=500, MAX_CHUNKS=750, SILENCE_CHUNKS=57, PREROLL_CHUNKS=20 };
+    *size=0;*no_speech=false;
+    if(!audio_ready||xSemaphoreTake(audio_lock,pdMS_TO_TICKS(1500))!=pdTRUE)return NULL;
+    uint8_t *wav=heap_caps_malloc(44U+(size_t)MAX_CHUNKS*CHUNK*2U,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    bool started=false,ok=false;
+    int16_t block[CHUNK];
+    unsigned chunks=0,first=0,last_voice=0,streak=0,voiced=0,noise=35,peak_noise=100;
+    bool detected=false;
+    if(!wav)goto done;
+    gpio_set_level(GPIO_NUM_30,1);
+    if(i2s_channel_enable(rx)!=ESP_OK)goto done;
+    started=true;
+    for(unsigned i=0;i<8;i++){if(!mic_read(block,CHUNK))goto done;}
+    for(;chunks<MAX_CHUNKS;chunks++){
+        if(!mic_read(block,CHUNK))goto done;
+        int32_t sum=0;for(unsigned i=0;i<CHUNK;i++)sum+=block[i];
+        int32_t dc=sum/CHUNK;unsigned total=0,peak=0;
+        for(unsigned i=0;i<CHUNK;i++){
+            int32_t v=(int32_t)block[i]-dc;if(v>32767)v=32767;if(v< -32768)v=-32768;
+            unsigned a=(unsigned)(v<0?-v:v);total+=a;if(a>peak)peak=a;
+            size_t off=44U+((size_t)chunks*CHUNK+i)*2U;
+            wav[off]=(uint8_t)v;wav[off+1]=(uint16_t)v>>8;
+        }
+        unsigned mean=total/CHUNK,mt=noise*2U+65U,pt=peak_noise*2U+160U;
+        if(mt<90U)mt=90U;
+        if(pt<520U)pt=520U;
+        bool loud=mean>=mt&&(peak>=pt||mean>=mt*2U);
+        if(!detected&&!loud){noise=(31U*noise+mean)/32U;peak_noise=(31U*peak_noise+peak)/32U;}
+        if(loud){streak++;voiced++;last_voice=chunks;}else streak=0;
+        if(!detected&&streak>=3U){detected=true;first=chunks>PREROLL_CHUNKS?chunks-PREROLL_CHUNKS:0;voiced=streak;}
+        if(!detected&&chunks+1U>=WAIT_CHUNKS)break;
+        if(detected&&chunks-last_voice>=SILENCE_CHUNKS){chunks++;break;}
+    }
+    if(!detected||voiced<8U||chunks<=first){*no_speech=true;goto done;}
+    size_t frames=(size_t)(chunks-first)*CHUNK;
+    memmove(wav+44,wav+44+(size_t)first*CHUNK*2U,frames*2U);
+    wav_header(wav,(uint32_t)frames,RATE);*size=44U+frames*2U;ok=true;
+    ESP_LOGI(TAG,"Speech captured: %u frames, %u voiced chunks",(unsigned)frames,voiced);
+done:
+    if(started)i2s_channel_disable(rx);
+    xSemaphoreGive(audio_lock);
+    if(!ok){free(wav);return NULL;}
+    return wav;
+}
+
+
 bool board_stream_begin(void) {
     if (!audio_ready || xSemaphoreTake(audio_lock, pdMS_TO_TICKS(1500)) != pdTRUE) return false;
     gpio_set_level(GPIO_NUM_30, 1);
@@ -590,24 +640,31 @@ void board_stream_end(void) {
 
 bool board_play(const uint8_t *w, size_t n) {
     wav_info_t info;
-    if (!audio_ready || !wav_parse(w, n, &info)) return false;
-    if (atomic_load(&volume) == 0) return true;
+    if (!audio_ready || !wav_parse(w, n, &info)) {
+        ESP_LOGW(TAG,"WAV rejected: audio_ready=%d bytes=%u",audio_ready,(unsigned)n);
+        return false;
+    }
+    ESP_LOGI(TAG,"WAV playback: rate=%u channels=%u bits=%u format=%u frames=%u volume=%d",info.rate,info.channels,info.bits,info.format,(unsigned)info.frames,atomic_load(&volume));
+    if (atomic_load(&volume) == 0) return false;
     size_t out_frames = (uint64_t)info.frames * RATE / info.rate;
     if (out_frames > RATE * 90 || !board_stream_begin()) return false;
     int16_t b[256];
     bool ok = true;
+    unsigned peak=0;
     for (size_t p = 0; p < out_frames;) {
         size_t count = out_frames - p;
         if (count > 256) count = 256;
         for (size_t k = 0; k < count; ++k) {
             size_t src = (uint64_t)(p + k) * info.rate / RATE;
             b[k] = wav_sample(&info, src);
+            unsigned amplitude=(unsigned)(b[k]<0?-(int)b[k]:b[k]);if(amplitude>peak)peak=amplitude;
         }
         if (!board_stream_write(b, count)) { ok = false; break; }
         p += count;
     }
     board_stream_end();
-    return ok;
+    ESP_LOGI(TAG,"WAV playback result=%d peak=%u",ok,peak);
+    return ok&&peak>0;
 }
 static bool camera_init_once(void)
 {

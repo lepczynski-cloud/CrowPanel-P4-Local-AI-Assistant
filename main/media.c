@@ -1,4 +1,5 @@
 #include "app.h"
+#include "commands.h"
 
 #include <dirent.h>
 #include <stdatomic.h>
@@ -76,6 +77,7 @@ void media_read(media_view_t *out)
     if (!lock) return;
     take();
     out->revision = revision;
+    out->playing_index=-1;
     out->count = count;
     out->total = total;
     out->offset = offset;
@@ -92,7 +94,12 @@ void media_read(media_view_t *out)
     out->sd_picture_count = storage.picture_count;
     snprintf(out->title, sizeof(out->title), "%s", title);
     snprintf(out->error, sizeof(out->error), "%s", error);
-    for (unsigned i = 0; i < count; ++i) snprintf(out->items[i], sizeof(out->items[i]), "%s", browse[i].title);
+    for (unsigned i = 0; i < count; ++i) {
+        snprintf(out->items[i],sizeof(out->items[i]),"%s",browse[i].title);
+        if((out->active||paused)&&qindex<qcount&&kind==queue_kind&&
+           ((kind==LIB_SD&&!strcmp(browse[i].path,queue[qindex].path))||
+            (kind==LIB_TRACKS&&browse[i].id[0]&&!strcmp(browse[i].id,queue[qindex].id))))out->playing_index=(int)i;
+    }
     give();
 }
 
@@ -124,7 +131,7 @@ static bool query_match(const char *text, const char *query)
     if (!text) return false;
     const size_t n = strlen(query);
     for (const char *p = text; *p; ++p) if (!strncasecmp(p, query, n)) return true;
-    return false;
+    char a[384],b[384];normalize(text,a,sizeof a);normalize(query,b,sizeof b);return b[0]&&strstr(a,b)!=NULL;
 }
 
 static bool playable_extension(const char *name)

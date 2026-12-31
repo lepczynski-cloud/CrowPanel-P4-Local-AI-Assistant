@@ -14,9 +14,18 @@ static bool word(const char*s,const char*p){for(;*s;){if(prefix(s,p))return true
 // Wake phrase must be exact, after punctuation and case normalization; no substring wake.
 bool wake_match(const char *text,const char *phrase){char a[384],b[96];normalize(text,a,sizeof a);normalize(phrase,b,sizeof b);return b[0]&&!strcmp(a,b);}
 static int number(const char*s){for(;*s;s++)if(isdigit((unsigned char)*s)){char*e;long n=strtol(s,&e,10);return n<=INT_MAX?(int)n:-1;}return -1;}
-static bool arg(command_t*c,const char*s,const char*p,command_kind_t k){if(!prefix(s,p))return false;s+=strlen(p);while(*s==' ')s++;c->kind=k;snprintf(c->argument,sizeof c->argument,"%s",s);return true;}
+static bool arg(command_t*c,const char*s,const char*p,command_kind_t k){if(!prefix(s,p))return false;s+=strlen(p);while(*s==' ')s++;c->kind=k;size_t n=strlen(s);if(n>=sizeof c->argument)n=sizeof c->argument-1;memcpy(c->argument,s,n);c->argument[n]=0;return true;}
 command_t parse_command(const char*text){char s[384];normalize(text,s,sizeof s);command_t c={0};
- if(IS("yes","tak","confirm","potwierdz")){c.kind=CMD_YES;return c;}if(IS("no","nie","cancel","anuluj")){c.kind=CMD_NO;return c;}
+ // Strip a conversational address or polite modifier, without matching an
+ // arbitrary sentence containing the name. Never execute model-generated text.
+ for(unsigned i=0;i<3;i++){
+  const char *lead=prefix(s,"hey hector")?"hey hector":prefix(s,"hector")?"hector":prefix(s,"hektor")?"hektor":prefix(s,"please")?"please":prefix(s,"prosze")?"prosze":NULL;
+  if(!lead||strlen(s)==strlen(lead))break;
+  char *rest=s+strlen(lead);while(*rest==' ')rest++;memmove(s,rest,strlen(rest)+1);
+ }
+ size_t len=strlen(s);if(len>7&&!strcmp(s+len-7," please"))s[len-7]=0;
+ len=strlen(s);if(len>7&&!strcmp(s+len-7," prosze"))s[len-7]=0;
+ if(IS("yes","tak","ok","okay","all right","looks good","jest ok","dobrze","confirm","potwierdz","save it","save this photo","zapisz je","zapisz to")){c.kind=CMD_YES;return c;}if(IS("no","nie","cancel","anuluj","retake","retake photo","try again","powtorz","powtorz zdjecie","zrob jeszcze raz","zrob ponownie")){c.kind=CMD_NO;return c;}
  if(IS("who are you","what are you","what is your name","what s your name","tell me your name","identify yourself","kim jestes","jak masz na imie","przedstaw sie")||strstr(s,"who are you")||strstr(s,"your name")||strstr(s,"kim jestes")||strstr(s,"jak masz na imie")){c.kind=CMD_IDENTITY;return c;}
  if(IS("hello","hi","hey","hey hector","hello hector","good morning","good afternoon","good evening","czesc","czesc hector","dzien dobry","witaj")){c.kind=CMD_GREETING;return c;}
  if(IS("thank you","thanks","thank you hector","dziekuje","dzieki")){c.kind=CMD_THANKS;return c;}
@@ -41,13 +50,17 @@ command_t parse_command(const char*text){char s[384];normalize(text,s,sizeof s);
  if((word(s,"camera")||word(s,"kamera"))&&(word(s,"saturation")||word(s,"nasycenie"))&&(word(s,"decrease")||word(s,"down")||word(s,"zmniejsz"))){c.kind=CMD_CAMERA_SATURATION;c.value=-1;return c;}
  if(IS("volume up","increase volume","glosniej")){c.kind=CMD_VOLUME;c.value=101;return c;}if(IS("volume down","decrease volume","ciszej")){c.kind=CMD_VOLUME;c.value=-1;return c;}
  if(IS("brightness up","increase brightness","jasniej")){c.kind=CMD_BRIGHTNESS;c.value=101;return c;}if(IS("brightness down","decrease brightness","ciemniej")){c.kind=CMD_BRIGHTNESS;c.value=-1;return c;}
- if(IS("what time is it","show time","show the time","time","ktora godzina","pokaz godzine","jaka jest godzina","show clock")){c.kind=CMD_CLOCK;return c;}
- if(IS("show weather","weather","what is the weather","what is the temperature","what is the temperature outside","show temperature","show greenhouse temperature","what is the greenhouse temperature","jaka jest pogoda","pokaz pogode","jaka jest temperatura","temperatura w szklarni","pokaz temperature")){c.kind=CMD_WEATHER;return c;}
+ if(IS("what time is it","show time","show the time","time","ktora godzina","pokaz godzine","jaka jest godzina","show clock","show the clock","show me the time","show me the clock","show me time","what s the time","tell me the time","pokaz czas","pokaz zegar","pokaz mi godzine","pokaz mi zegar","wyswietl zegar","wyswietl godzine","ile jest czasu")){c.kind=CMD_CLOCK;return c;}
+ if(IS("show weather","weather","what is the weather","what is the temperature","what is the temperature outside","show temperature","show greenhouse temperature","what is the greenhouse temperature","jaka jest pogoda","pokaz pogode","jaka jest temperatura","temperatura w szklarni","pokaz temperature","show the weather","show me weather","show me the weather","what s the weather","what s the weather like","weather forecast","show forecast","show weather forecast","pokaz mi pogode","wyswietl pogode","pokaz prognoze pogody","jaka pogoda","pogoda")){c.kind=CMD_WEATHER;return c;}
+ if(arg(&c,s,"show me the weather in",CMD_WEATHER)||arg(&c,s,"show me weather in",CMD_WEATHER)||arg(&c,s,"show weather for",CMD_WEATHER)||arg(&c,s,"pokaz mi pogode w",CMD_WEATHER)||arg(&c,s,"jaka jest pogoda w",CMD_WEATHER)||arg(&c,s,"show weather in",CMD_WEATHER)||arg(&c,s,"weather in",CMD_WEATHER)||arg(&c,s,"weather for",CMD_WEATHER)||arg(&c,s,"what is the weather in",CMD_WEATHER)||arg(&c,s,"what s the weather in",CMD_WEATHER)||arg(&c,s,"pokaz pogode w",CMD_WEATHER)||arg(&c,s,"pogoda w",CMD_WEATHER)||arg(&c,s,"pogoda dla",CMD_WEATHER))return c;
+ if(IS("change weather location","choose weather location","weather somewhere else","zmien lokalizacje pogody","inna miejscowosc","pogoda gdzie indziej")){c.kind=CMD_WEATHER_CHOOSE;return c;}
  if(IS("show dashboard","show server dashboard","server status","pokaz dashboard","pokaz serwer","pokaz stan serwera")){c.kind=CMD_DASHBOARD;return c;}
  if(IS("micro sd status","sd card status","show sd card status","show storage","show storage status","how much space is on the sd card","how much free space is on the sd card","stan karty sd","pokaz karte sd","pokaz miejsce na karcie","ile miejsca jest na karcie","ile wolnego miejsca jest na karcie")){c.kind=CMD_SD_STATUS;return c;}
  if((word(s,"sd")||word(s,"card")||word(s,"karta")||word(s,"karcie"))&&(word(s,"space")||word(s,"storage")||word(s,"miejsce")||word(s,"status")||word(s,"stan"))){c.kind=CMD_SD_STATUS;return c;}
  if(IS("show pictures","show photos","list pictures","list photos","show pictures on sd","show photos on sd","browse pictures","browse photos","pokaz zdjecia","lista zdjec","pokaz zdjecia na karcie","przegladaj zdjecia")){c.kind=CMD_SD_PICTURES;return c;}
  if(IS("save a photo","save photo","take and save a photo","take a photo and save it","capture and save a photo","zapisz zdjecie","zrob i zapisz zdjecie","zrob zdjecie i zapisz","zapisz obraz z kamery")){c.kind=CMD_SAVE_PHOTO;return c;}
+ if(IS("turn on camera","turn on the camera","open camera","open the camera","camera preview","show camera","show me the camera","show me how i look","show how i look","wlacz kamere","wlacz mi kamere","otworz kamere","pokaz kamere","pokaz mi jak wygladam","pokaz jak wygladam")){c.kind=CMD_CAMERA_PREVIEW;return c;}
+ if(IS("take a photo","take photo","take a picture","take my picture","capture photo","capture a photo","zrob zdjecie","zrob mi zdjecie","zrob mi fotke","zrob fotografie")){c.kind=CMD_CAPTURE_PHOTO;return c;}
  if(IS("what do you see","what can you see","look at this","analyze the image","describe the image","what is this object","co widzisz","co mozesz zobaczyc","opisz obraz","co to za przedmiot","spojrz na to")){c.kind=CMD_VISION;return c;}
  if(arg(&c,s,"show picture",CMD_PICTURE)||arg(&c,s,"show photo",CMD_PICTURE)||arg(&c,s,"show image",CMD_PICTURE)||arg(&c,s,"pokaz zdjecie",CMD_PICTURE)||arg(&c,s,"pokaz obraz",CMD_PICTURE))return c;
  if(IS("pause","pause music","stop music","stop playback","zatrzymaj muzyke","pauza")){c.kind=CMD_PAUSE;return c;}

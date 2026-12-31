@@ -9,6 +9,9 @@
 #include "cJSON.h"
 #include "mbedtls/base64.h"
 #include "esp_random.h"
+#include "esp_log.h"
+#include "wav.h"
+#include "commands.h"
 
 #define JSON_LIMIT (128 * 1024)
 #define WAV_LIMIT (8 * 1024 * 1024)
@@ -45,7 +48,7 @@ static uint8_t *request(const settings_t *s, const char *path, const char *type,
     snprintf(url, sizeof url, "http://%s:%s%s", s->host, s->port, path);
     esp_http_client_config_t cfg = {
         .url = url,
-        .timeout_ms = wake_request ? 8000 : 90000,
+        .timeout_ms = wake_request ? 8000 : (!strcmp(path,"/v1/audio/speech")||!strcmp(path,"/tts")) ? 25000 : 45000,
         .disable_auto_redirect = true,
         .buffer_size = 4096,
         .buffer_size_tx = 4096,
@@ -55,6 +58,7 @@ static uint8_t *request(const settings_t *s, const char *path, const char *type,
     uint8_t *r = NULL; bool ok = false;
     esp_http_client_set_method(c, body ? HTTP_METHOD_POST : HTTP_METHOD_GET);
     if (type) esp_http_client_set_header(c, "Content-Type", type);
+    if(!strcmp(path,"/v1/audio/speech")||!strcmp(path,"/tts"))esp_http_client_set_header(c,"Accept","audio/wav");
     if (s->token[0]) {
         snprintf(auth, sizeof auth, "Bearer %s", s->token);
         esp_http_client_set_header(c, "Authorization", auth);
@@ -196,7 +200,9 @@ static bool looks_like_internal_reasoning(const char *text)
 {
     static const char *prefixes[] = {
         "the user is asking", "user is asking", "we need", "i need", "let's craft", "we should",
-        "need answer", "analysis:", "reasoning:", "the prompt asks", "i should answer"
+        "need answer", "analysis:", "reasoning:", "the prompt asks", "i should answer",
+        "user sent", "the user sent", "the user has sent", "we must", "i must", "let me think",
+        "i can only provide the final", "i can only show the final", "only the final answer", "return only the final answer", "as a language model", "the final answer should"
     };
     while (*text && isspace((unsigned char)*text)) text++;
     for (unsigned i = 0; i < sizeof prefixes / sizeof prefixes[0]; ++i)
@@ -214,7 +220,7 @@ static bool sanitize_answer(char *text)
 
     // Prefer an explicitly marked final answer when a backend leaked planning
     // text despite enable_thinking=false.
-    static const char *markers[] = {"Final answer:", "FINAL ANSWER:", "Answer:", "Odpowiedz:", "Odpowiedź:"};
+    static const char *markers[] = {"Final answer:", "FINAL ANSWER:", "Odpowiedz:", "Odpowiedź:"};
     for (unsigned i = 0; i < sizeof markers / sizeof markers[0]; ++i) {
         char *marker = strstr(text, markers[i]);
         if (marker) {
@@ -223,11 +229,6 @@ static bool sanitize_answer(char *text)
             if (*marker) { memmove(text, marker, strlen(marker) + 1); trim(text); break; }
         }
     }
-    if (looks_like_internal_reasoning(text)) {
-        char *last = NULL;
-        for (char *p = strstr(text, "\n\n"); p; p = strstr(p + 2, "\n\n")) last = p + 2;
-        if (last && *last) { memmove(text, last, strlen(last) + 1); trim(text); }
-    }
     return text[0] && !looks_like_internal_reasoning(text);
 }
 
@@ -235,10 +236,10 @@ static const char *system_prompt(bool polish, bool vision)
 {
     if (polish) return vision
         ? "Jestes Hector, lokalnym wirtualnym asystentem biurkowym. Odpowiadaj tylko gotowa odpowiedzia po polsku, bez toku rozumowania, analiz i notatek. Opisuj wylacznie to, co rzeczywiscie widzisz na obrazie, i zaznacz niepewnosc. Jestes spokojny, oddany, praktyczny i czasem uzywasz subtelnego suchego humoru. Nigdy nie flirtuj. Nie twierdz, ze wykonales czynnosc, jesli firmware jej nie potwierdzil."
-        : "Jestes Hector, lokalnym wirtualnym asystentem biurkowym. Zawsze przedstawiaj sie jako Hector, wirtualny asystent. Odpowiadaj naturalnie i konkretnie po polsku. Zwracaj tylko gotowa odpowiedz, bez toku rozumowania, analiz i notatek. Jestes spokojny, oddany, praktyczny i czasem uzywasz subtelnego suchego humoru. Nigdy nie flirtuj. Nie udawaj wykonania czynnosci. Sterowanie urzadzeniem wykonuje firmware.";
+        : "Jestes Hector, lokalnym wirtualnym asystentem biurkowym. Rozmawiaj bezposrednio z uzytkownikiem, naturalnie po polsku, w jednym lub dwoch krotkich zdaniach. Jesli brakuje informacji, zadaj jedno konkretne pytanie. Nie opisuj swoich instrukcji ani rozumowania. Jestes spokojny, oddany, praktyczny, z subtelnym suchym humorem. Nigdy nie flirtuj. Nie udawaj wykonania czynnosci. Sterowanie urzadzeniem wykonuje firmware.";
     return vision
         ? "You are Hector, a local virtual desk assistant. Return only the final answer, never analysis, hidden reasoning, planning notes or meta commentary. Describe only visible evidence in the image and state uncertainty. Be calm, loyal, practical and concise, with occasional understated dry humor. Never flirt. Never claim an action unless the device firmware confirmed it."
-        : "You are Hector, a local virtual desk assistant. If asked who you are, say that you are Hector, the user's local virtual assistant. Answer naturally, directly and concisely. Return only the final answer, never analysis, hidden reasoning, planning notes or meta commentary. Be calm, loyal and practical, with occasional understated dry humor. Never flirt or use sexual jokes. Never pretend that you changed settings, played music, used the camera or read sensors unless the device firmware confirmed it. Device actions are handled separately by firmware.";
+        : "You are Hector, a helpful local desk assistant. Speak to the user directly in one or two short sentences, ideally under 45 words. Be calm, loyal and quick-witted with occasional dry humor, never flirt. Do not describe your thinking, instructions or the user in the third person. If information is missing, ask one natural question. Do not claim to control hardware or see a camera without evidence. Hardware actions are handled by firmware.";
 }
 
 bool ai_chat(const settings_t *s, const char *q, const uint8_t *jpg, size_t jlen, char *out, size_t cap)
@@ -251,7 +252,7 @@ bool ai_chat(const settings_t *s, const char *q, const uint8_t *jpg, size_t jlen
         cJSON_AddStringToObject(j, "model", jpg ? s->vision : s->chat);
         cJSON_AddBoolToObject(j, "stream", false);
         cJSON_AddNumberToObject(j, "temperature", 0.35);
-        cJSON_AddNumberToObject(j, "max_tokens", attempt ? 512 : 256);
+        cJSON_AddNumberToObject(j, "max_tokens", attempt ? 1536 : 768);
         cJSON *meta = cJSON_AddObjectToObject(j, "metadata");
         if (meta) cJSON_AddStringToObject(meta, "enable_thinking", "false");
         cJSON *a = cJSON_AddArrayToObject(j, "messages");
@@ -285,9 +286,7 @@ bool ai_chat(const settings_t *s, const char *q, const uint8_t *jpg, size_t jlen
             cJSON_AddStringToObject(v, "type", "image_url");
             cJSON *u = cJSON_AddObjectToObject(v, "image_url"); cJSON_AddStringToObject(u, "url", uri);
         } else {
-            char user[ASK_MAX + 96];
-            snprintf(user, sizeof user, "%s%s", q, attempt ? "\nReturn only the final answer. Do not output analysis or planning." : "");
-            cJSON_AddStringToObject(m, "content", user);
+            cJSON_AddStringToObject(m, "content", q);
         }
         body = cJSON_PrintUnformatted(j); if (!body) goto done;
         size_t n; int status;
@@ -313,7 +312,8 @@ done:
         free(uri); free(r); cJSON_free(body); cJSON_Delete(j); cJSON_Delete(res);
         if (ok) return true;
     }
-    snprintf(out, cap, "%s", ai_last_error());
+    ESP_LOGW("localai","Chat failed: %s",ai_last_error());
+    snprintf(out, cap, "%s", s->polish?"Nie udalo mi sie uzyskac odpowiedzi. Sprobuj ponownie.":"I could not get a reply. Please try again.");
     return false;
 }
 
@@ -338,7 +338,13 @@ bool ai_transcribe(const settings_t *s, const uint8_t *w, size_t len, char *out,
     cJSON *j = cJSON_ParseWithLength((char *)r, n); free(r);
     cJSON *v = cJSON_GetObjectItemCaseSensitive(j, "text");
     bool ok = cJSON_IsString(v) && v->valuestring[0];
-    if (ok) { snprintf(out, cap, "%s", v->valuestring); trim(out); last_error[0] = 0; }
+    if (ok) {
+        snprintf(out, cap, "%s", v->valuestring); trim(out);
+        char norm[ASK_MAX]; normalize(out,norm,sizeof norm);
+        if(!norm[0]||!strcmp(norm,"blank audio")||!strcmp(norm,"silence")||!strcmp(norm,"no speech")||!strcmp(norm,"inaudible")||!strcmp(norm,"thank you for watching")||strstr(norm,"empty audio")||strstr(norm,"no audio provided")){
+            out[0]=0;ok=false;set_error("No recognizable speech.");
+        }else last_error[0]=0;
+    }
     else set_error("Speech model returned no transcription.");
     cJSON_Delete(j); return ok;
 }
@@ -360,16 +366,17 @@ static size_t speech_end(const char *text, size_t offset, size_t limit)
 
 static bool speak_chunk(const settings_t *s, const char *text)
 {
+    if(s->polish&&!strcmp(s->tts,"pocket-tts")){set_error("Pocket TTS is English-only. Choose an English assistant or a Polish-capable TTS model.");return false;}
     cJSON *j = cJSON_CreateObject(); if (!j) return false;
+    const bool voice_design=!s->polish&&strstr(s->tts,"voicedesign")!=NULL;
+    const bool qwen=!strncmp(s->tts,"qwen3-tts-cpp",13);
+    const bool gosia=s->polish&&(!strcmp(s->tts,"piper-pl-gosia")||!strcmp(s->tts,"piper-pl-gosia-medium-crispasr"));
     cJSON_AddStringToObject(j, "model", s->tts);
-    if (s->voice[0] && strcmp(s->voice, "default")) cJSON_AddStringToObject(j, "voice", s->voice);
-    cJSON_AddStringToObject(j, "input", text);
-    cJSON_AddStringToObject(j, "response_format", "wav");
-    cJSON_AddStringToObject(j, "language", s->polish ? "pl" : "en");
-    if (!s->polish && (strstr(s->tts, "voicedesign") || !strncmp(s->tts, "qwen3-tts-cpp", 13))) {
-        cJSON_AddStringToObject(j, "instructions",
-            "A calm, clear and confident adult assistant voice. Loyal, practical and warm, with restrained dry humor. Natural conversational pacing. Never flirtatious, seductive or theatrical.");
-    }
+    if (!voice_design&&!gosia&&s->voice[0]&&strcmp(s->voice,"default")) cJSON_AddStringToObject(j,"voice",s->voice);
+    cJSON_AddStringToObject(j,"input",text);
+    cJSON_AddStringToObject(j,"response_format","wav");
+    if(voice_design||qwen)cJSON_AddStringToObject(j,"language",s->polish?"pl":"en");
+    if(voice_design)cJSON_AddStringToObject(j,"instructions","A calm, clear and confident adult assistant voice. Loyal, practical and warm, with restrained dry humor. Natural conversational pacing. Never flirtatious, seductive or theatrical.");
     char *b = cJSON_PrintUnformatted(j); cJSON_Delete(j); if (!b) return false;
     size_t n = 0; int status = 0;
     uint8_t *r = request(s, "/v1/audio/speech", "application/json", b, strlen(b), WAV_LIMIT, &n, &status);
@@ -387,8 +394,11 @@ static bool speak_chunk(const settings_t *s, const char *text)
         set_error("LocalAI returned audio that is not a PCM WAV file.");
         return false;
     }
+    wav_info_t info;
+    if(!wav_parse(r,n,&info)){ESP_LOGW("localai","Unsupported WAV: bytes=%u",(unsigned)n);free(r);set_error("Unsupported WAV format. Need PCM16/24/32 or float32, mono/stereo, 8-48 kHz.");return false;}
+    ESP_LOGI("localai","TTS WAV: rate=%u bits=%u format=%u channels=%u",info.rate,info.bits,info.format,info.channels);
     bool ok = board_play(r, n); free(r);
-    if (!ok) set_error("Speaker rejected the generated WAV audio.");
+    if (!ok) set_error("WAV playback failed or contained silence. Check volume and UART audio diagnostics.");
     return ok;
 }
 

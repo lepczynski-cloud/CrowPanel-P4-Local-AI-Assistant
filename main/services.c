@@ -25,6 +25,7 @@ static void publish(view_kind_t kind,const char *title,const card_t *cards,unsig
 }
 void visual_clear(void){publish(VIEW_CHAT,"",NULL,0,NULL);}
 void visual_cards(const char *title,const card_t *cards,unsigned count){publish(VIEW_CARDS,title,cards,count,NULL);}
+void visual_gallery(const card_t *cards,unsigned count){publish(VIEW_GALLERY,"Pictures on microSD",cards,count,NULL);}
 void visual_clock(void){publish(VIEW_CLOCK,"Local time",NULL,0,NULL);}
 void visual_weather(const weather_t *w){if(!visual_mutex)return;xSemaphoreTake(visual_mutex,portMAX_DELAY);visual.kind=VIEW_WEATHER;visual.revision++;visual.weather=*w;snprintf(visual.title,sizeof visual.title,"Weather");xSemaphoreGive(visual_mutex);}
 bool visual_weather_active(void){if(!visual_mutex)return false;xSemaphoreTake(visual_mutex,portMAX_DELAY);bool active=visual.kind==VIEW_WEATHER;xSemaphoreGive(visual_mutex);return active;}
@@ -156,11 +157,13 @@ static bool refresh_weather(const settings_t*s,char*out,size_t cap,bool manual){
  else{if(manual){snprintf(w.city,sizeof w.city,"%s",s->weather_city);snprintf(w.stamp,sizeof w.stamp,"No current weather data");visual_weather(&w);snprintf(out,cap,"Weather unavailable. Check Wi-Fi, Internet time and city/country in Settings, or the station IP.");}return false;}
  // If the user opened another view while a background request ran, do not replace it.
  if(manual||visual_weather_active())visual_weather(&w);
- explain_weather(&w,out,cap);return ok;
+ explain_weather(&w,out,cap);return true;
 }
 bool weather_show(const settings_t*s,char*out,size_t cap){return refresh_weather(s,out,cap,true);}
 void weather_auto_refresh(const settings_t*s){
  int64_t now=esp_timer_get_time();if(now-weather_attempt<WEATHER_RETRY_US)return;
- if(weather_cached&&wifi_ready()&&same_location(s,&weather_cache_cfg)&&now-weather_success<WEATHER_REFRESH_US)return;
+ // Never overwrite a manually selected city with the default in the background.
+ if(weather_cached&&!same_location(s,&weather_cache_cfg))return;
+ if(weather_cached&&wifi_ready()&&now-weather_success<WEATHER_REFRESH_US)return;
  char unused[256];refresh_weather(s,unused,sizeof unused,false);
 }
